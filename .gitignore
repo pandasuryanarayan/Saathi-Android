@@ -1,0 +1,14 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild
+.cxx
+node_modules/
+
+# Do not commit APKs (they go directly to GitHub Releases)
+*.apk
