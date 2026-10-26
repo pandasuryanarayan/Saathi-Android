@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Saathi" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#101418</item>
+        <item name="android:windowBackground">#0b0e13</item>
         <item name="android:statusBarColor">#0B6B5B</item>
         <item name="android:navigationBarColor">#0B6B5B</item>
         <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowSplashScreenBackground">#0b0e13</item>
     </style>
 </resources>

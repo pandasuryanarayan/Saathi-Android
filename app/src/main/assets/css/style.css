@@ -328,6 +328,48 @@ svg{display:block}
 .sheet-item.danger{color:var(--danger)}
 .sheet-item.danger .di{color:var(--danger)}
 
+/* ---------- Splash ---------- */
+.splash{position:fixed;inset:0;z-index:100;display:grid;place-items:center;background:var(--bg);
+  transition:opacity .55s var(--ease),visibility .55s var(--ease)}
+.splash.hide{opacity:0;visibility:hidden;pointer-events:none}
+.splash-inner{display:flex;flex-direction:column;align-items:center;gap:26px}
+
+.splash-logo{position:relative;width:126px;height:126px;display:grid;place-items:center}
+.splash-glow{position:absolute;width:196px;height:196px;border-radius:50%;pointer-events:none;
+  background:radial-gradient(circle,var(--accent-soft-2) 0%,rgba(0,0,0,0) 68%);
+  animation:glow-pulse 3.2s ease-in-out infinite}
+@keyframes glow-pulse{0%,100%{transform:scale(.86);opacity:.5}50%{transform:scale(1.06);opacity:1}}
+
+.splash-ring{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg)}
+.splash-ring circle{fill:none;stroke-width:3.5;stroke-linecap:round}
+.splash-ring .track{stroke:var(--line)}
+.splash-ring .arc{stroke:var(--accent);stroke-dasharray:326.73;stroke-dashoffset:326.73;
+  animation:ring-draw 1.7s var(--ease) .1s forwards}
+@keyframes ring-draw{to{stroke-dashoffset:0}}
+
+.splash-mark{position:relative;width:58px;height:58px;border-radius:18px;background:var(--accent);
+  color:var(--accent-ink);display:grid;place-items:center;box-shadow:var(--shadow-2);
+  animation:mark-in .9s var(--ease) both}
+@keyframes mark-in{from{transform:scale(1.08)}to{transform:scale(1)}}
+
+.splash-name{font-size:26px;font-weight:700;color:var(--text);letter-spacing:.02em;
+  animation:name-in .95s var(--ease) .9s both}
+@keyframes name-in{from{opacity:0;transform:translateY(10px) scale(.96)}to{opacity:1;transform:none}}
+
+/* ---------- Export / load more ---------- */
+.export-row{cursor:pointer}
+.checkbox{-webkit-appearance:none;appearance:none;width:22px;height:22px;flex:none;border-radius:7px;
+  border:2px solid var(--line-2);background:transparent;display:grid;place-items:center;margin:0;
+  transition:background .15s ease,border-color .15s ease}
+.checkbox:checked{background:var(--accent);border-color:var(--accent)}
+.checkbox:checked::after{content:"";width:11px;height:6px;border-left:2.5px solid var(--accent-ink);
+  border-bottom:2.5px solid var(--accent-ink);transform:rotate(-45deg) translate(1px,-1px)}
+.load-more{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;border:0;
+  background:transparent;color:var(--accent);font-size:13.5px;font-weight:600;padding:14px 12px;
+  border-radius:12px;transition:background .15s ease}
+.load-more:active{background:var(--surface-2)}
+.load-more .load-ico{display:inline-flex}
+
 /* ---------- Motion / scrollbars ---------- */
 .messages::-webkit-scrollbar,.overlay-body::-webkit-scrollbar,.conv-list::-webkit-scrollbar,.sheet::-webkit-scrollbar{
   width:8px;height:8px}

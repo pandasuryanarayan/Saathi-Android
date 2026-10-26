@@ -43,6 +43,11 @@ theming and multi-language UI) in a small, single-APK package.
 - Text size
 - Modern, elevated UI: rounded surfaces, soft shadows, an accent-aware palette and a
   crisp inline-SVG icon set — no icon font, no image assets, so the APK stays small
+- Animated launch splash: the logo is on screen from the first frame (so it hands over
+  cleanly from the launcher icon), the ring draws slowly around it, the name rises, and
+  it holds for about 2.6 s before cross-fading to the chat — pure CSS, no extra assets
+- The launch window uses the splash's own background colour, so there is no black gap
+  while the WebView starts up
 
 **Language**
 - Follows the phone's system language by default
@@ -64,6 +69,11 @@ theming and multi-language UI) in a small, single-APK package.
 - Conversations and settings are stored as local JSON in app-private storage
 - Clear all chats
 - Share a conversation as text
+- Export chats: open **Export chats** from the drawer, tick the conversations you want
+  from a checklist, and share them as a single JSON file (schema version, timestamps,
+  model, messages and attachment metadata)
+- Both the drawer list and the export checklist load 10 chats at a time with a
+  **Load more** control, so long histories stay quick to render
 
 ---
 
@@ -144,6 +154,7 @@ node tests/test_logic.js   # request building, SSE parsing, markdown, i18n, atta
 node tests/test_tree.js    # conversation branching (14 checks)
 node tests/test_ui.js      # full boot, settings, send + stream + regenerate (41 checks)
 node tests/test_attach.js  # file attach -> read -> send payload -> render (10 checks)
+node tests/test_export.js  # drawer paging, export checklist, JSON payload (28 checks)
 ```
 
 ---

@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- The launch window uses the same flat colour as the animated splash. While the
+         WebView is still starting up the user sees that colour rather than a black
+         window, so the app icon hands straight over to the splash with no gap. -->
     <style name="Theme.Saathi" parent="@android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:windowBackground">#f2f4f7</item>
         <item name="android:statusBarColor">#0B6B5B</item>
         <item name="android:navigationBarColor">#0B6B5B</item>
         <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowSplashScreenBackground">#f2f4f7</item>
     </style>
 </resources>
