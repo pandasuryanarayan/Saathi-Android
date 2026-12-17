@@ -55,12 +55,21 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Collect the APK
+      - name: Collect, shrink and re-sign the APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/Saathi.apk
+          pip install --quiet zopfli
+          python3 scripts/shrink_apk.py app/build/outputs/apk/release/app-release.apk dist/raw.apk
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          "$BT/zipalign" -f -p 4 dist/raw.apk dist/aligned.apk
+          "$BT/apksigner" sign --ks keystore/saathi.jks --ks-key-alias saathi \
+            --ks-pass pass:saathi123 --key-pass pass:saathi123 \
+            --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false \
+            --out dist/Saathi.apk dist/aligned.apk
+          rm -f dist/raw.apk dist/aligned.apk
+          "$BT/apksigner" verify --print-certs dist/Saathi.apk | head -3
           ls -l dist/Saathi.apk
-          echo "size: $(stat -c %s dist/Saathi.apk) bytes"
+          echo "final size: $(stat -c %s dist/Saathi.apk) bytes"
 
       - name: Upload the APK as a build artifact
         uses: actions/upload-artifact@v4
