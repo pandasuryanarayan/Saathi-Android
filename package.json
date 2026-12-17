@@ -1,0 +1,12 @@
+{
+  "name": "saathi-android",
+  "private": true,
+  "version": "2.0.0",
+  "description": "Saathi — BYOK AI chat client for Android (WebView UI + native bridge)",
+  "scripts": {
+    "test": "node tests/test_logic.js && node tests/test_tree.js && node tests/test_ui.js && node tests/test_attach.js && node tests/test_export.js"
+  },
+  "devDependencies": {
+    "jsdom": "^24.0.0"
+  }
+}

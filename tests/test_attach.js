@@ -14,7 +14,7 @@ const doc = window.document;
 
 const stored = {};
 stored['settings'] = JSON.stringify({
-  theme: 'system', accent: '#0B6B5B', fontSize: 15, language: 'en',
+  theme: 'system', accent: '#0E6B5B', fontSize: 15, language: 'en',
   providers: [{ id: 'p1', type: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-test', protocol: 'openai', models: ['gpt-4o'] }],
   activeProviderId: 'p1', activeModel: 'gpt-4o', systemPrompt: ''
 });
@@ -53,12 +53,12 @@ window.document.dispatchEvent(new window.Event('DOMContentLoaded'));
   const sent = JSON.parse(lastRequest.b);
   const um = sent.messages.filter(m => m.role === 'user').pop();
   check('text file inlined into sent content', typeof um.content === 'string' && um.content.indexOf('alpha') >= 0, JSON.stringify(um.content).slice(0, 120));
-  check('attachment rendered in the user bubble', !!doc.querySelector('.msg.user .att-file'));
+  check('attachment rendered in the user bubble', !!doc.querySelector('.msg-user .att-file'));
   check('attach bar cleared after send', doc.getElementById('attachBar').classList.contains('hidden'));
 
   window.__saathiHttpChunk(lastRequest.id, 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n');
   window.__saathiHttpDone(lastRequest.id);
-  check('reply rendered after attachment', !!doc.querySelector('.msg.assistant .bubble-text'));
+  check('reply rendered after attachment', !!doc.querySelector('.msg-ai .bubble-text'));
 
   console.log('\nRESULT: ' + ok + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

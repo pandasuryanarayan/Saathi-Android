@@ -37,6 +37,11 @@ theming and multi-language UI) in a small, single-APK package.
 - Navigate alternatives with the `‹ n/m ›` control on any message
 - Every branch is preserved on disk
 
+**Navigation**
+- Bottom tab bar on phones: **Chat · Chats · Models · Settings**, with the provider
+  detail and the export screen as pushed pages (system back works throughout)
+- Chats are grouped Today / Yesterday / Earlier, with a version badge on branched chats
+
 **Appearance** (kept to what matters)
 - Theme: System / Light / Dark
 - Accent colour
@@ -110,6 +115,18 @@ You can also just open the project folder in Android Studio and press Run.
 
 ---
 
+## Continuous integration
+
+`.github/workflows/build.yml` runs on every push to `main` (and on demand): it installs
+JDK 17 + the Android SDK, runs the Node test suite, builds the release APK with Gradle,
+uploads it as a workflow artifact, and publishes it to the rolling **latest** release.
+
+Download the current build:
+
+```
+https://github.com/pandasuryanarayan/Saathi-Android/releases/latest/download/Saathi.apk
+```
+
 ## Project structure
 
 ```
@@ -130,6 +147,8 @@ app/src/main/
     js/i18n.js                   # string store + lookup
     js/i18n-data.js              # the 13 Indian-language string tables
   res/                           # theme, launcher icons
+.github/workflows/build.yml      # CI: test, build, publish the APK
+package.json                     # dev-only (jsdom) for the test suite
 tests/                           # Node test suites (see below)
 ```
 
@@ -152,9 +171,9 @@ installed via `npm install jsdom`):
 ```bash
 node tests/test_logic.js   # request building, SSE parsing, markdown, i18n, attachments (39 checks)
 node tests/test_tree.js    # conversation branching (14 checks)
-node tests/test_ui.js      # full boot, settings, send + stream + regenerate (41 checks)
+node tests/test_ui.js      # shell, chat, stream, branch, prefs, navigation (56 checks)
 node tests/test_attach.js  # file attach -> read -> send payload -> render (10 checks)
-node tests/test_export.js  # drawer paging, export checklist, JSON payload (28 checks)
+node tests/test_export.js  # chats paging, export checklist, JSON payload (28 checks)
 ```
 
 ---

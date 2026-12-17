@@ -1,6 +1,7 @@
-/* Saathi — application core. UI state, conversation tree, streaming chat,
-   settings pages. Rendering is plain DOM; provider I/O is delegated to the
-   native bridge via window.Android. */
+/* Saathi — application core (calm-minimal shell).
+   Tabs: Chat · Chats · Models · Settings, with the provider detail and the export
+   screen as pushed pages. Conversation logic, streaming, providers and i18n are
+   unchanged; only the presentation layer is new. */
 (function () {
   var P = window.SaathiProviders;
   var MD = window.SaathiMarkdown;
@@ -11,6 +12,20 @@
   var siblingsOf = T.siblingsOf;
   var activePath = T.activePath;
   var deepestLast = T.deepestLast;
+
+  /* ---------------- persistence ---------------- */
+  function readStore(key, def) {
+    try {
+      var s = window.Android ? window.Android.readStore(key) : (localStorage.getItem(key) || '');
+      if (!s) return def;
+      return JSON.parse(s);
+    } catch (e) { return def; }
+  }
+  function writeStore(key, val) {
+    var s = JSON.stringify(val);
+    if (window.Android) window.Android.writeStore(key, s);
+    else localStorage.setItem(key, s);
+  }
 
   /* ---------------- helpers ---------------- */
   function $(id) { return document.getElementById(id); }
@@ -27,15 +42,20 @@
   var raf = window.requestAnimationFrame
     ? window.requestAnimationFrame.bind(window)
     : function (fn) { fn(); };
-  function openOverlay(id) { var el = $(id); raf(function () { el.classList.add('open'); }); }
   function icEl(name, size, cls) {
     var s = mk('span', cls || 'ico');
     s.innerHTML = ICON(name, size || 20);
     return s;
   }
+  function actBtn(iconName, label, extra) {
+    var b = mk('button', 'act' + (extra ? ' ' + extra : ''));
+    b.appendChild(icEl(iconName, 15, 'act-ico'));
+    b.appendChild(mk('span', 'act-label', label));
+    return b;
+  }
   function loadMoreRow(onClick) {
     var b = mk('button', 'load-more');
-    b.appendChild(icEl('refresh', 16, 'load-ico'));
+    b.appendChild(icEl('refresh', 15, 'load-ico'));
     b.appendChild(mk('span', null, t('nav.loadMore')));
     b.addEventListener('click', onClick);
     return b;
@@ -46,18 +66,31 @@
       return new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
     } catch (e) { return ''; }
   }
-  function actBtn(iconName, label, extra) {
-    var b = mk('button', 'act' + (extra ? ' ' + extra : ''));
-    b.appendChild(icEl(iconName, 15, 'act-ico'));
-    b.appendChild(mk('span', 'act-label', label));
-    return b;
+  function dayGroup(ts) {
+    var d = new Date(ts);
+    var now = new Date();
+    var startOf = function (x) { return new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(); };
+    var diff = Math.round((startOf(now) - startOf(d)) / 86400000);
+    if (diff <= 0) return t('chats.today');
+    if (diff === 1) return t('chats.yesterday');
+    return t('chats.earlier');
   }
-  var SPARKLE_PATH = '<path fill="currentColor" d="M50,6 Q55,45 94,50 Q55,55 50,94 Q45,55 6,50 Q45,45 50,6 Z"/>' +
-    '<path fill="currentColor" d="M78,10 Q79.33,20.67 90,22 Q79.33,23.33 78,34 Q76.67,23.33 66,22 Q76.67,20.67 78,10 Z"/>';
-  function sparkle(px) {
-    return '<svg viewBox="0 0 100 100" width="' + px + '" height="' + px + '" aria-hidden="true">' + SPARKLE_PATH + '</svg>';
+  function msgCount(c) {
+    return activePath(c).filter(function (n) { return n.role !== 'system'; }).length;
   }
-
+  function msgLabel(c) {
+    var n = msgCount(c);
+    return n + ' ' + (n === 1 ? t('chats.message') : t('chats.messages'));
+  }
+  function branchCount(c) {
+    var max = 1;
+    (c.nodes || []).forEach(function (n) {
+      var s = siblingsOf(c, n).length;
+      if (s > max) max = s;
+    });
+    return max;
+  }
+  function typingHtml() { return '<span class="typing"><i></i><i></i><i></i></span>'; }
   function toast(msg) {
     var el = $('toast');
     el.textContent = msg;
@@ -65,25 +98,22 @@
     clearTimeout(el._t);
     el._t = setTimeout(function () { el.classList.remove('show'); }, 1800);
   }
-
-  /* ---------------- persistence ---------------- */
-  function readStore(key, def) {
-    try {
-      var s = window.Android ? window.Android.readStore(key) : (localStorage.getItem(key) || '');
-      if (!s) return def;
-      return JSON.parse(s);
-    } catch (e) { return def; }
-  }
-  function writeStore(key, val) {
-    var s = JSON.stringify(val);
-    if (window.Android) window.Android.writeStore(key, s);
-    else localStorage.setItem(key, s);
+  /* Wrap fenced code blocks with a language bar + Copy, matching the design. */
+  function decorate(html) {
+    if (!html) return html;
+    return html.replace(
+      /<pre><button class="code-copy" data-code="([^"]*)">copy<\/button><code class="lang-([^"]*)">([\s\S]*?)<\/code><\/pre>/g,
+      function (m, code, lang, body) {
+        var label = (lang && lang !== 'text' && lang !== 'code' && lang !== 'plain') ? lang : '';
+        return '<div class="code"><div class="code-head"><span class="code-lang">' + esc(label) +
+          '</span><button class="code-copy" data-code="' + code + '">' + ICON('copy', 14) +
+          '<span>' + esc(t('chat.copy')) + '</span></button></div><pre><code>' + body + '</code></pre></div>';
+      });
   }
 
-  /* ---------------- state ---------------- */
   var DEFAULT_SETTINGS = {
     theme: 'system',
-    accent: '#0B6B5B',
+    accent: '#0E6B5B',
     fontSize: 15,
     language: 'system',
     providers: [],
@@ -100,10 +130,15 @@
     activeCall: null,
     attachments: [],
     sysLocale: 'en',
-    drawerLimit: 10
+    listLimit: 10,
+    view: null,
+    providerId: null,
+    exportSel: {},
+    exportLimit: 10,
+    langExpanded: false
   };
 
-  var ACCENTS = ['#0B6B5B', '#1A73E8', '#7C4DFF', '#D81B60', '#E8710A', '#00897B', '#5D4037', '#455A64'];
+  var ACCENTS = ['#0E6B5B', '#1A73E8', '#7C4DFF', '#D81B60', '#E8710A', '#00897B', '#5D4037', '#455A64'];
   var INDIAN_LANGS = [
     { code: 'as', name: 'অসমীয়া' },
     { code: 'bn', name: 'বাংলা' },
@@ -121,6 +156,7 @@
   ];
 
   /* ---------------- theming / i18n ---------------- */
+  /* ---------------- theming / i18n ---------------- */
   function resolvedTheme() {
     if (state.settings.theme === 'light') return 'light';
     if (state.settings.theme === 'dark') return 'dark';
@@ -130,26 +166,34 @@
     var h = (hex || '').replace('#', '');
     if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
     var n = parseInt(h, 16);
-    if (isNaN(n) || h.length !== 6) return { r: 11, g: 107, b: 91 };
+    if (isNaN(n) || h.length !== 6) return { r: 14, g: 107, b: 91 };
     return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+  }
+  function mixWhite(c, amount) {
+    return {
+      r: Math.round(c.r + (255 - c.r) * amount),
+      g: Math.round(c.g + (255 - c.g) * amount),
+      b: Math.round(c.b + (255 - c.b) * amount)
+    };
   }
   function applyTheme() {
     var root = document.documentElement;
-    root.setAttribute('data-theme', resolvedTheme());
-    var accent = state.settings.accent || '#0B6B5B';
+    var dark = resolvedTheme() === 'dark';
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    var accent = state.settings.accent || '#0E6B5B';
     var c = hexToRgb(accent);
     var lum = (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) / 255;
+    var text = dark ? mixWhite(c, 0.42) : c;
     root.style.setProperty('--accent', accent);
-    root.style.setProperty('--accent-ink', lum > 0.62 ? '#0b1116' : '#ffffff');
-    root.style.setProperty('--accent-soft', 'rgba(' + c.r + ',' + c.g + ',' + c.b + ',0.12)');
-    root.style.setProperty('--accent-soft-2', 'rgba(' + c.r + ',' + c.g + ',' + c.b + ',0.20)');
-    root.style.setProperty('--accent-line', 'rgba(' + c.r + ',' + c.g + ',' + c.b + ',0.38)');
+    root.style.setProperty('--accent-ink', lum > 0.62 ? '#101413' : '#ffffff');
+    root.style.setProperty('--accent-text', 'rgb(' + text.r + ',' + text.g + ',' + text.b + ')');
+    root.style.setProperty('--accent-soft', 'rgba(' + c.r + ',' + c.g + ',' + c.b + ',' + (dark ? '.16' : '.09') + ')');
+    root.style.setProperty('--accent-line', 'rgba(' + c.r + ',' + c.g + ',' + c.b + ',' + (dark ? '.45' : '.30') + ')');
     root.style.setProperty('--fs', state.settings.fontSize + 'px');
   }
   function applyI18n() {
     document.querySelectorAll('[data-i18n]').forEach(function (e) {
-      var k = e.getAttribute('data-i18n');
-      var v = t(k);
+      var v = t(e.getAttribute('data-i18n'));
       if (v) e.textContent = v;
     });
     document.querySelectorAll('[data-i18n-ph]').forEach(function (e) {
@@ -169,7 +213,6 @@
     applyI18n();
   }
 
-  /* ---------------- conversation model (tree) ---------------- */
   function newConv() {
     var c = {
       id: uid(),
@@ -202,98 +245,6 @@
   function saveSettings() { writeStore('settings', state.settings); }
 
   /* ---------------- drawer ---------------- */
-  var DRAWER_PAGE = 10;
-  function renderDrawer() {
-    var list = $('convList');
-    list.innerHTML = '';
-    if (!state.convs.length) {
-      list.appendChild(mk('div', 'hint', t('chat.emptyTitle')));
-      return;
-    }
-    var sorted = state.convs.slice().sort(function (a, b) { return b.updatedAt - a.updatedAt; });
-    var shown = sorted.slice(0, state.drawerLimit);
-    shown.forEach(function (c) {
-      var item = mk('div', 'conv-item' + (c.id === state.currentId ? ' active' : ''));
-      var title = mk('div', 'ci-title', c.title || t('nav.newChat'));
-      var more = mk('button', 'ci-more');
-      more.innerHTML = ICON('more', 18);
-      more.addEventListener('click', function (ev) { ev.stopPropagation(); convSheet(c); });
-      item.appendChild(title);
-      item.appendChild(more);
-      item.addEventListener('click', function () {
-        state.currentId = c.id;
-        closeDrawer();
-        clearAttachments();
-        renderAll();
-      });
-      list.appendChild(item);
-    });
-    if (sorted.length > shown.length) {
-      list.appendChild(loadMoreRow(function () {
-        state.drawerLimit += DRAWER_PAGE;
-        renderDrawer();
-      }));
-    }
-  }
-  function openDrawer() { $('drawer').classList.add('open'); $('scrim').classList.add('show'); }
-  function closeDrawer() { $('drawer').classList.remove('open'); $('scrim').classList.remove('show'); }
-
-  /* ---------------- sheet ---------------- */
-  function closeSheet() {
-    var s = document.getElementById('dynSheet');
-    if (s) s.remove();
-    var sc = document.getElementById('dynScrim');
-    if (sc) sc.remove();
-  }
-  function openSheet(items) {
-    closeSheet();
-    var scrim = mk('div', 'sheet-scrim show'); scrim.id = 'dynScrim';
-    scrim.addEventListener('click', closeSheet);
-    var sheet = mk('div', 'sheet open'); sheet.id = 'dynSheet';
-    items.forEach(function (it) {
-      var row = mk('div', 'sheet-item' + (it.danger ? ' danger' : ''));
-      if (it.icon) row.appendChild(icEl(it.icon, 20, 'di'));
-      row.appendChild(mk('span', null, it.label));
-      row.addEventListener('click', function () { closeSheet(); it.action(); });
-      sheet.appendChild(row);
-    });
-    document.body.appendChild(scrim);
-    document.body.appendChild(sheet);
-    raf(function () { sheet.classList.add('open'); });
-  }
-  function convSheet(c) {
-    openSheet([
-      { icon: 'edit', label: t('nav.rename'), action: function () { renameConv(c); } },
-      { icon: 'share', label: t('nav.share'), action: function () { shareConv(c); } },
-      { icon: 'trash', label: t('nav.delete'), danger: true, action: function () { deleteConv(c); } }
-    ]);
-  }
-  function renameConv(c) {
-    openEditor(t('nav.rename'), function (body) {
-      var f = field(body, t('nav.rename'), 'text', c.title);
-      return function () {
-        c.title = f.value.trim() || c.title;
-        c.updatedAt = Date.now();
-        saveConvs(); renderAll();
-      };
-    });
-  }
-  function shareConv(c) {
-    var path = activePath(c);
-    var txt = path.map(function (n) {
-      return (n.role === 'user' ? t('msg.you') : t('msg.assistant')) + ':\n' + n.content;
-    }).join('\n\n');
-    if (window.Android) window.Android.shareText(txt);
-  }
-  function deleteConv(c) {
-    confirmDialog(t('confirm.deleteChat'), function () {
-      state.convs = state.convs.filter(function (x) { return x.id !== c.id; });
-      if (state.currentId === c.id) state.currentId = state.convs.length ? state.convs[0].id : null;
-      saveConvs(); renderAll();
-    });
-  }
-
-  /* ---------------- export ---------------- */
   function exportPayload(chats) {
     return {
       app: 'Saathi',
@@ -328,176 +279,6 @@
     };
   }
 
-  var EXPORT_PAGE = 10;
-  function openExportPage() {
-    closeDrawer();
-    var selected = {};
-    var limit = EXPORT_PAGE;
-
-    openEditor(t('export.title'), function (body) {
-      body.appendChild(mk('div', 'hint', t('export.hint')));
-      var card = mk('div', 'card');
-      body.appendChild(card);
-
-      function newestFirst() {
-        return state.convs.slice().sort(function (a, b) { return b.updatedAt - a.updatedAt; });
-      }
-      function renderList() {
-        card.innerHTML = '';
-        var all = newestFirst();
-        var shown = all.slice(0, limit);
-        shown.forEach(function (c) {
-          var row = mk('label', 'row export-row');
-          var cb = mk('input');
-          cb.type = 'checkbox';
-          cb.className = 'checkbox';
-          cb.checked = !!selected[c.id];
-          cb.addEventListener('change', function () {
-            if (cb.checked) selected[c.id] = true; else delete selected[c.id];
-          });
-          row.appendChild(cb);
-          var main = mk('div', 'r-main');
-          main.appendChild(mk('div', 'r-title', c.title || t('nav.newChat')));
-          var d = fmtDate(c.updatedAt);
-          if (d) main.appendChild(mk('div', 'r-sub', d));
-          row.appendChild(main);
-          card.appendChild(row);
-        });
-        if (all.length > shown.length) {
-          card.appendChild(loadMoreRow(function () {
-            limit += EXPORT_PAGE;
-            renderList();
-          }));
-        }
-      }
-      renderList();
-
-      return function () {
-        var ids = Object.keys(selected);
-        if (!ids.length) { toast(t('export.empty')); return false; }
-        var picked = state.convs.filter(function (c) { return selected[c.id]; });
-        picked.sort(function (a, b) { return b.updatedAt - a.updatedAt; });
-        var json = JSON.stringify(exportPayload(picked), null, 2);
-        if (window.Android && window.Android.shareText) window.Android.shareText(json);
-        return true;
-      };
-    }, t('export.action'));
-  }
-
-  /* ---------------- message rendering ---------------- */
-  function renderMessages() {
-    var box = $('messages');
-    box.innerHTML = '';
-    var c = currentConv();
-    var path = c ? activePath(c) : [];
-    if (!path.length) {
-      var empty = mk('div', 'empty');
-      var emMark = mk('div', 'em-mark');
-      emMark.innerHTML = sparkle(34);
-      empty.appendChild(emMark);
-      empty.appendChild(mk('div', 'em-title', t('chat.emptyTitle')));
-      empty.appendChild(mk('div', 'em-hint', t('chat.emptyHint')));
-      box.appendChild(empty);
-      return;
-    }
-    path.forEach(function (n) { box.appendChild(renderMessage(c, n)); });
-    scrollBottom();
-  }
-
-  function renderMessage(c, n) {
-    var wrap = mk('div', 'msg ' + (n.role === 'user' ? 'user' : 'assistant'));
-    wrap.dataset.id = n.id;
-    wrap.appendChild(mk('div', 'role', n.role === 'user' ? t('msg.you') : t('msg.assistant')));
-
-    var bubble = mk('div', 'bubble');
-    var atts = n.attachments || [];
-    if (atts.length) {
-      var attBox = mk('div', 'atts');
-      atts.forEach(function (a) {
-        if (a.kind === 'image') {
-          var im = mk('img'); im.src = a.dataUrl; im.alt = a.name || 'image';
-          attBox.appendChild(im);
-        } else {
-          var f = mk('div', 'att-file');
-          f.appendChild(icEl('file', 15, 'di'));
-          f.appendChild(mk('span', null, a.name || 'file'));
-          attBox.appendChild(f);
-        }
-      });
-      bubble.appendChild(attBox);
-    }
-    var textEl = mk('div', 'bubble-text');
-    if (n.role === 'assistant') textEl.innerHTML = MD.render(n.content) || '<span class="typing"><i></i><i></i><i></i></span>';
-    else if (n.content) textEl.textContent = n.content;
-    bubble.appendChild(textEl);
-    wrap.appendChild(bubble);
-
-    // version switcher
-    var sibs = siblingsOf(c, n);
-    if (sibs.length > 1) {
-      var idx = sibs.indexOf(n);
-      var ver = mk('div', 'ver');
-      var prev = mk('button', null); prev.innerHTML = ICON('chevronLeft', 16); prev.disabled = idx === 0;
-      var label = mk('span', null, (idx + 1) + '/' + sibs.length);
-      var next = mk('button', null); next.innerHTML = ICON('chevronRight', 16); next.disabled = idx === sibs.length - 1;
-      prev.addEventListener('click', function () { switchVersion(c, n, -1); });
-      next.addEventListener('click', function () { switchVersion(c, n, 1); });
-      ver.appendChild(prev); ver.appendChild(label); ver.appendChild(next);
-      wrap.appendChild(ver);
-    }
-
-    // actions
-    var actions = mk('div', 'actions');
-    if (n.role === 'assistant') {
-      var modelName = n.model || c.model || '';
-      if (modelName) {
-        var tag = mk('span', 'model-tag', modelName);
-        tag.title = modelName;
-        actions.appendChild(tag);
-      }
-    }
-    var copy = actBtn('copy', t('chat.copy'));
-    copy.addEventListener('click', function () {
-      if (window.Android) window.Android.copyText(n.content);
-      toast(t('toast.copied'));
-    });
-    actions.appendChild(copy);
-    if (n.role === 'user') {
-      var edit = actBtn('edit', t('chat.edit'));
-      edit.addEventListener('click', function () { editMessage(c, n); });
-      actions.appendChild(edit);
-    } else {
-      var regen = actBtn('refresh', t('chat.regenerate'), 'act-regen');
-      regen.addEventListener('click', function () { regenerate(c, n); });
-      actions.appendChild(regen);
-    }
-    wrap.appendChild(actions);
-
-    bubble.addEventListener('click', function (e) {
-      var cp = e.target.closest && e.target.closest('.code-copy');
-      if (cp) {
-        var code = decodeURIComponent(cp.getAttribute('data-code'));
-        if (window.Android) window.Android.copyText(code);
-        toast(t('toast.copied'));
-      }
-    });
-    return wrap;
-  }
-
-  function switchVersion(c, n, dir) {
-    var leaf = T.switchTo(c, n, dir);
-    if (!leaf) return;
-    c.leafId = leaf;
-    c.updatedAt = Date.now();
-    saveConvs(); renderAll();
-  }
-
-  function scrollBottom() {
-    var box = $('messages');
-    box.scrollTop = box.scrollHeight;
-  }
-
-  /* ---------------- sending / streaming ---------------- */
   function effectiveProvider(c) {
     var pid = (c && c.providerId) || state.settings.activeProviderId;
     var list = state.settings.providers || [];
@@ -584,7 +365,7 @@
     if (text) s.node.content += text;
     var el = document.querySelector('.msg[data-id="' + s.node.id + '"] .bubble-text');
     if (el) {
-      el.innerHTML = MD.render(s.node.content) || '<span class="typing"><i></i><i></i><i></i></span>';
+      el.innerHTML = decorate(MD.render(s.node.content)) || '<span class="typing"><i></i><i></i><i></i></span>';
       scrollBottom();
     }
   }
@@ -613,7 +394,7 @@
   }
 
   function editMessage(c, node) {
-    openEditor(t('edit.title'), function (body) {
+    openEditorSheet(t('edit.title'), function (body) {
       var f = field(body, t('msg.you'), 'textarea', node.content);
       return function () {
         var val = f.value.trim();
@@ -791,25 +572,6 @@
   }
 
   /* ---------------- generic editor overlay ---------------- */
-  function openEditor(title, build, submitLabel) {
-    var body = $('editorBody');
-    body.innerHTML = '';
-    $('editorTitle').textContent = title;
-    var submit = build(body);
-    var row = mk('div', 'btn-row');
-    var cancel = mk('button', 'btn', t('common.cancel'));
-    cancel.addEventListener('click', closeEditor);
-    var save = mk('button', 'btn btn-primary', submitLabel || t('common.save'));
-    save.addEventListener('click', function () {
-      var ok = submit ? submit() : true;
-      if (ok !== false) closeEditor();
-    });
-    row.appendChild(cancel); row.appendChild(save);
-    body.appendChild(row);
-    openOverlay('editorOverlay');
-  }
-  function closeEditor() { $('editorOverlay').classList.remove('open'); }
-
   function field(parent, label, type, value, placeholder) {
     var wrap = mk('div', 'field');
     if (label) wrap.appendChild(mk('label', null, label));
@@ -823,6 +585,832 @@
     return inp;
   }
 
+  /* ---------------- navigation ---------------- */
+  var TABS = ['chat', 'chats', 'models', 'settings'];
+  var PUSHED = ['provider', 'export'];
+
+  function setView(v) {
+    if (state.view === v) { refreshView(v); renderTopbar(); renderTabbar(); return; }
+    PUSHED.forEach(function (k) {
+      if (k !== v) {
+        var el = $('view-' + k);
+        if (el && !el.classList.contains('hidden')) {
+          el.classList.remove('open');
+          setTimeout(function () { if (state.view !== k) el.classList.add('hidden'); }, 230);
+        }
+      }
+    });
+    TABS.forEach(function (k) { $('view-' + k).classList.toggle('hidden', k !== v); });
+    state.view = v;
+    if (PUSHED.indexOf(v) >= 0) {
+      var el2 = $('view-' + v);
+      el2.classList.remove('hidden');
+      raf(function () { el2.classList.add('open'); });
+    }
+    renderTopbar();
+    renderTabbar();
+    refreshView(v);
+  }
+
+  function refreshView(v) {
+    if (v === 'chat') renderMessages();
+    else if (v === 'chats') renderChats();
+    else if (v === 'models') renderModels();
+    else if (v === 'settings') renderPrefs();
+    else if (v === 'provider') renderProviderPage();
+    else if (v === 'export') renderExport();
+  }
+
+  function renderTopbar() {
+    var v = state.view;
+    var title = t('app.name');
+    var chip = false, back = false, close = false, more = true;
+    if (v === 'chat') {
+      var c = currentConv();
+      title = (c && c.title) ? c.title : t('app.name');
+      chip = true;
+    } else if (v === 'chats') { title = t('nav.chats'); }
+    else if (v === 'models') { title = t('models.title'); }
+    else if (v === 'settings') { title = t('prefs.title'); }
+    else if (v === 'provider') {
+      var p = providerById(state.providerId);
+      title = p ? p.name : t('providers.add');
+      back = true;
+    } else if (v === 'export') { title = t('export.title'); close = true; more = false; }
+    $('topTitle').textContent = title;
+    $('backBtn').classList.toggle('hidden', !back);
+    $('closePageBtn').classList.toggle('hidden', !close);
+    $('moreBtn').classList.toggle('hidden', !more);
+    $('modelChip').classList.toggle('hidden', !chip);
+    if (chip) updateModelChip();
+  }
+
+  function renderTabbar() {
+    var active = state.view;
+    if (active === 'provider') active = 'models';
+    if (active === 'export') active = 'chats';
+    Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
+      b.classList.toggle('active', b.getAttribute('data-view') === active);
+    });
+  }
+
+  function updateModelChip() {
+    var c = currentConv();
+    var m = (c && c.model) || state.settings.activeModel;
+    $('modelChipText').textContent = m || t('models.choose');
+    $('modelChip').classList.toggle('is-empty', !m);
+  }
+
+  function openModelPicker() {
+    var items = [];
+    (state.settings.providers || []).forEach(function (p) {
+      (p.models || []).forEach(function (m) {
+        var sel = state.settings.activeProviderId === p.id && state.settings.activeModel === m;
+        items.push({
+          icon: sel ? 'check' : 'layers', label: m,
+          action: function () {
+            state.settings.activeProviderId = p.id;
+            state.settings.activeModel = m;
+            var c = currentConv();
+            if (c) { c.providerId = p.id; c.model = m; saveConvs(); }
+            saveSettings(); renderAll(); updateAttachHint();
+          }
+        });
+      });
+    });
+    if (!items.length) { toast(t('error.noModel')); setView('models'); return; }
+    openSheet(items, t('models.choose'));
+  }
+
+  function newChat() {
+    newConv();
+    saveConvs();
+    clearAttachments();
+    state.view = null;
+    setView('chat');
+    renderAll();
+    $('input').focus();
+  }
+
+  function openChat(id) {
+    state.currentId = id;
+    clearAttachments();
+    setView('chat');
+    renderAll();
+  }
+
+  /* ---------------- chats tab ---------------- */
+  function renderChats() {
+    var list = $('chatList');
+    list.innerHTML = '';
+    if (!state.convs.length) {
+      list.appendChild(mk('div', 'empty-line', t('chats.empty')));
+      return;
+    }
+    var sorted = state.convs.slice().sort(function (a, b) { return b.updatedAt - a.updatedAt; });
+    var shown = sorted.slice(0, state.listLimit);
+    var lastGroup = null;
+    shown.forEach(function (c) {
+      var g = dayGroup(c.updatedAt);
+      if (g !== lastGroup) { list.appendChild(mk('div', 'group-title', g)); lastGroup = g; }
+      var row = mk('div', 'row' + (c.id === state.currentId ? ' active' : ''));
+      var main = mk('div', 'r-main');
+      main.appendChild(mk('div', 'r-title', c.title || t('nav.newChat')));
+      main.appendChild(mk('div', 'r-sub', fmtDate(c.updatedAt) + ' · ' + msgLabel(c)));
+      row.appendChild(main);
+      var b = branchCount(c);
+      if (b > 1) row.appendChild(mk('span', 'badge', b + ' ' + t('chats.versions')));
+      var more = mk('button', 'row-more');
+      more.innerHTML = ICON('more', 16);
+      more.addEventListener('click', function (ev) { ev.stopPropagation(); chatMenu(c); });
+      row.appendChild(more);
+      row.addEventListener('click', function () { openChat(c.id); });
+      list.appendChild(row);
+    });
+    if (sorted.length > shown.length) {
+      list.appendChild(loadMoreRow(function () {
+        state.listLimit += 10;
+        renderChats();
+      }));
+    }
+  }
+
+  function chatMenu(c) {
+    openSheet([
+      { icon: 'edit', label: t('nav.rename'), action: function () { renameConv(c); } },
+      { icon: 'share', label: t('nav.share'), action: function () { shareConv(c); } },
+      { icon: 'trash', label: t('nav.delete'), danger: true, action: function () { deleteConv(c); } }
+    ], c.title || t('nav.newChat'));
+  }
+
+  function moreMenu() {
+    var items = [];
+    var v = state.view;
+    if (v === 'chat') {
+      var c = currentConv();
+      items.push({ icon: 'plus', label: t('nav.newChat'), action: newChat });
+      if (c) {
+        items.push({ icon: 'edit', label: t('nav.rename'), action: function () { renameConv(c); } });
+        items.push({ icon: 'share', label: t('nav.share'), action: function () { shareConv(c); } });
+        items.push({ icon: 'download', label: t('nav.export'), action: function () { setView('export'); } });
+        items.push({ icon: 'trash', label: t('nav.delete'), danger: true, action: function () { deleteConv(c); } });
+      }
+    } else if (v === 'provider') {
+      var p = providerById(state.providerId);
+      if (p) items.push({ icon: 'trash', label: t('common.delete'), danger: true, action: function () { deleteProvider(p); } });
+    } else {
+      items.push({ icon: 'plus', label: t('nav.newChat'), action: newChat });
+      items.push({ icon: 'download', label: t('nav.export'), action: function () { setView('export'); } });
+    }
+    openSheet(items);
+  }
+
+  function renameConv(c) {
+    openEditorSheet(t('nav.rename'), function (body) {
+      var f = field(body, t('nav.rename'), 'text', c.title);
+      return function () {
+        c.title = f.value.trim() || c.title;
+        c.updatedAt = Date.now();
+        saveConvs(); renderAll();
+      };
+    });
+  }
+  function shareConv(c) {
+    var path = activePath(c);
+    var txt = path.map(function (n) {
+      return (n.role === 'user' ? t('msg.you') : t('msg.assistant')) + ':\n' + n.content;
+    }).join('\n\n');
+    if (window.Android) window.Android.shareText(txt);
+  }
+  function deleteConv(c) {
+    confirmDialog(t('confirm.deleteChat'), function () {
+      state.convs = state.convs.filter(function (x) { return x.id !== c.id; });
+      if (state.currentId === c.id) state.currentId = state.convs.length ? state.convs[0].id : null;
+      saveConvs(); renderAll();
+    });
+  }
+
+  /* ---------------- chat thread ---------------- */
+  function greetingHtml() {
+    var h = new Date().getHours();
+    var g = h < 12 ? t('greet.morning') : (h < 17 ? t('greet.afternoon') : t('greet.evening'));
+    return esc(g) + '<br><em>' + esc(t('greet.tail')) + '</em>';
+  }
+
+  function welcomeBlock() {
+    var wrap = mk('div', 'welcome');
+    var g = mk('h1', 'greeting');
+    g.innerHTML = greetingHtml();
+    wrap.appendChild(g);
+    wrap.appendChild(mk('p', 'welcome-sub', t('welcome.sub')));
+    if (!(state.settings.providers || []).length) {
+      var b = mk('div', 'banner');
+      var head = mk('div', 'banner-head');
+      var ico = mk('div', 'banner-ico');
+      ico.innerHTML = ICON('plug', 16);
+      head.appendChild(ico);
+      var txt = mk('div');
+      txt.appendChild(mk('div', 'banner-title', t('welcome.noProvider')));
+      txt.appendChild(mk('p', 'banner-text', t('welcome.noProviderSub')));
+      head.appendChild(txt);
+      b.appendChild(head);
+      var btn = mk('button', 'btn btn-primary btn-block', t('providers.add'));
+      btn.addEventListener('click', function () { setView('models'); });
+      b.appendChild(btn);
+      wrap.appendChild(b);
+    }
+    [1, 2, 3, 4].forEach(function (i) {
+      var card = mk('button', 'sugg');
+      card.appendChild(mk('div', 'sugg-title', t('sugg.' + i + '.t')));
+      card.appendChild(mk('div', 'sugg-sub', t('sugg.' + i + '.s')));
+      card.addEventListener('click', function () {
+        var inp = $('input');
+        inp.value = t('sugg.' + i + '.p');
+        autoGrow(inp);
+        inp.focus();
+      });
+      wrap.appendChild(card);
+    });
+    return wrap;
+  }
+
+  function renderMessages() {
+    var box = $('messages');
+    box.innerHTML = '';
+    var c = currentConv();
+    var path = c ? activePath(c) : [];
+    if (!path.length) { box.appendChild(welcomeBlock()); return; }
+    path.forEach(function (n) { box.appendChild(renderMessage(c, n)); });
+    scrollBottom();
+  }
+
+  function renderMessage(c, n) {
+    var isUser = n.role === 'user';
+    var wrap = mk('div', 'msg ' + (isUser ? 'msg-user' : 'msg-ai'));
+    wrap.dataset.id = n.id;
+
+    var atts = n.attachments || [];
+    if (atts.length) {
+      var attBox = mk('div', 'atts');
+      atts.forEach(function (a) {
+        if (a.kind === 'image') {
+          var im = mk('img'); im.src = a.dataUrl; im.alt = a.name || 'image';
+          attBox.appendChild(im);
+        } else {
+          var f = mk('div', 'att-file');
+          f.appendChild(icEl('file', 14, 'di'));
+          f.appendChild(mk('span', null, a.name || 'file'));
+          attBox.appendChild(f);
+        }
+      });
+      wrap.appendChild(attBox);
+    }
+
+    var bubble = mk('div', 'bubble-text');
+    if (!isUser) bubble.innerHTML = decorate(MD.render(n.content)) || typingHtml();
+    else if (n.content) bubble.textContent = n.content;
+    wrap.appendChild(bubble);
+
+    var sibs = siblingsOf(c, n);
+    if (sibs.length > 1) {
+      var idx = sibs.indexOf(n);
+      var ver = mk('div', 'msg-foot');
+      var pill = mk('div', 'ver');
+      var prev = mk('button'); prev.innerHTML = ICON('chevronLeft', 14); prev.disabled = idx === 0;
+      var label = mk('span', null, (idx + 1) + ' / ' + sibs.length);
+      var next = mk('button'); next.innerHTML = ICON('chevronRight', 14); next.disabled = idx === sibs.length - 1;
+      prev.addEventListener('click', function () { switchVersion(c, n, -1); });
+      next.addEventListener('click', function () { switchVersion(c, n, 1); });
+      pill.appendChild(prev); pill.appendChild(label); pill.appendChild(next);
+      ver.appendChild(pill);
+      if (!isUser) {
+        var note = mk('div', 'ver-note');
+        note.innerHTML = ICON('branch', 13);
+        note.appendChild(mk('span', null, sibs.length + ' ' + t('chat.versionsKept')));
+        ver.appendChild(note);
+      }
+      wrap.appendChild(ver);
+    }
+
+    var actions = mk('div', 'msg-foot');
+    if (!isUser) {
+      var modelName = n.model || c.model || '';
+      if (modelName) {
+        var tag = mk('span', 'model-tag', modelName);
+        tag.title = modelName;
+        actions.appendChild(tag);
+      }
+    }
+    var copy = actBtn('copy', t('chat.copy'));
+    copy.addEventListener('click', function () {
+      if (window.Android) window.Android.copyText(n.content);
+      toast(t('toast.copied'));
+    });
+    actions.appendChild(copy);
+    if (isUser) {
+      var edit = actBtn('edit', t('chat.edit'));
+      edit.addEventListener('click', function () { editMessage(c, n); });
+      actions.appendChild(edit);
+    } else {
+      var regen = actBtn('refresh', t('chat.regenerate'), 'act-regen');
+      regen.addEventListener('click', function () { regenerate(c, n); });
+      actions.appendChild(regen);
+    }
+    wrap.appendChild(actions);
+    return wrap;
+  }
+
+  function switchVersion(c, n, dir) {
+    var leaf = T.switchTo(c, n, dir);
+    if (!leaf) return;
+    c.leafId = leaf;
+    c.updatedAt = Date.now();
+    saveConvs(); renderAll();
+  }
+
+  function scrollBottom() {
+    var box = $('messages');
+    box.scrollTop = box.scrollHeight;
+  }
+
+  /* ---------------- models tab ---------------- */
+  function providerById(id) {
+    var list = state.settings.providers || [];
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
+  function renderModels() {
+    var list = $('providerList');
+    list.innerHTML = '';
+    var provs = state.settings.providers || [];
+    if (!provs.length) {
+      list.appendChild(mk('div', 'empty-line', t('providers.none')));
+      return;
+    }
+    var ready = provs.filter(function (p) { return p.type === 'ollama' || !!p.apiKey; });
+    var need = provs.filter(function (p) { return !(p.type === 'ollama' || !!p.apiKey); });
+    if (ready.length) {
+      list.appendChild(mk('div', 'group-title', t('providers.connected')));
+      ready.forEach(function (p) { list.appendChild(providerRow(p, true)); });
+    }
+    if (need.length) {
+      list.appendChild(mk('div', 'group-title', t('providers.needsKey')));
+      need.forEach(function (p) { list.appendChild(providerRow(p, false)); });
+    }
+  }
+
+  function providerRow(p, on) {
+    var row = mk('div', 'row');
+    row.appendChild(mk('span', 'dot' + (on ? ' on' : '')));
+    var main = mk('div', 'r-main');
+    main.appendChild(mk('div', 'r-title', p.name));
+    var typeName = P.typeById(p.type).name;
+    var sub = (typeName !== p.name ? typeName + ' · ' : '') + (p.models || []).length + ' ' + t('providers.models');
+    main.appendChild(mk('div', 'r-sub', sub));
+    row.appendChild(main);
+    var ar = mk('div', 'r-arrow');
+    ar.innerHTML = ICON('chevronRight', 18);
+    row.appendChild(ar);
+    row.addEventListener('click', function () { state.providerId = p.id; setView('provider'); });
+    return row;
+  }
+
+  function maskKey(k) {
+    if (!k) return '';
+    if (k.length <= 10) return k.slice(0, 2) + '••••';
+    return k.slice(0, 6) + '••••••••••' + k.slice(-4);
+  }
+
+  function deleteProvider(p) {
+    confirmDialog(t('confirm.deleteProvider'), function () {
+      state.settings.providers = state.settings.providers.filter(function (x) { return x.id !== p.id; });
+      if (state.settings.activeProviderId === p.id) {
+        state.settings.activeProviderId = state.settings.providers.length ? state.settings.providers[0].id : null;
+      }
+      saveSettings();
+      state.providerId = null;
+      setView('models');
+      renderAll();
+    });
+  }
+
+  function renderProviderPage() {
+    var body = $('providerBody');
+    body.innerHTML = '';
+    var p = providerById(state.providerId);
+    if (!p) {
+      p = {
+        id: uid(), type: 'openai', name: 'OpenAI', baseUrl: P.typeById('openai').baseUrl,
+        apiKey: '', protocol: 'openai', models: P.typeById('openai').models.slice()
+      };
+      state.providerId = p.id;
+    }
+    var keyEditing = !p.apiKey;
+
+    function persist() {
+      var list = state.settings.providers;
+      var idx = -1;
+      for (var i = 0; i < list.length; i++) if (list[i].id === p.id) idx = i;
+      if (idx >= 0) list[idx] = p; else list.push(p);
+      if (!state.settings.activeProviderId) state.settings.activeProviderId = p.id;
+      if (!state.settings.activeModel && (p.models || []).length) state.settings.activeModel = p.models[0];
+      saveSettings();
+    }
+
+    body.appendChild(mk('h1', 'pref-h', t('provider.connection')));
+    body.appendChild(mk('p', 'page-sub', t('provider.connectionSub')));
+
+    // type
+    var typeField = mk('div', 'field');
+    typeField.appendChild(mk('label', null, t('providers.type')));
+    var sel = mk('select');
+    P.TYPES.forEach(function (ty) {
+      var o = mk('option', null, ty.name);
+      o.value = ty.id;
+      if (ty.id === p.type) o.selected = true;
+      sel.appendChild(o);
+    });
+    typeField.appendChild(sel);
+    body.appendChild(typeField);
+    sel.addEventListener('change', function () {
+      var ty = P.typeById(sel.value);
+      p.type = sel.value;
+      p.protocol = ty.protocol;
+      p.name = ty.name;
+      if (ty.baseUrl) p.baseUrl = ty.baseUrl;
+      p.models = (ty.models || []).slice();
+      persist();
+      renderTopbar();
+      renderProviderPage();
+    });
+
+    // name
+    var nameInp = field(body, t('providers.name'), 'text', p.name);
+    nameInp.addEventListener('input', function () { p.name = nameInp.value; persist(); renderTopbar(); });
+
+    // base url
+    var baseInp = field(body, t('providers.baseUrl'), 'text', p.baseUrl);
+    baseInp.addEventListener('input', function () { p.baseUrl = baseInp.value; persist(); });
+
+    // api key
+    var keyField = mk('div', 'field');
+    keyField.appendChild(mk('label', null, t('providers.apiKey')));
+    var keyRow = mk('div', 'key-row');
+    if (keyEditing) {
+      var keyInp = mk('input');
+      keyInp.type = 'password';
+      keyInp.value = p.apiKey || '';
+      keyInp.setAttribute('autocomplete', 'off');
+      keyInp.addEventListener('input', function () { p.apiKey = keyInp.value.trim(); persist(); });
+      keyRow.appendChild(keyInp);
+    } else {
+      keyRow.appendChild(mk('div', 'key-mask', maskKey(p.apiKey)));
+      var rep = mk('button', 'btn btn-sm', t('provider.replace'));
+      rep.addEventListener('click', function () { keyEditing = true; renderProviderPage(); });
+      keyRow.appendChild(rep);
+    }
+    keyField.appendChild(keyRow);
+    if (p.apiKey) keyField.appendChild(mk('div', 'hint-line', t('provider.keyStored')));
+    body.appendChild(keyField);
+
+    // models
+    body.appendChild(mk('h1', 'pref-h', t('models.title')));
+    body.appendChild(mk('p', 'page-sub', t('provider.modelsSub')));
+    var fetchBtn = mk('button', 'btn btn-sm');
+    var fetchLabel = mk('span', 'btn-label', t('providers.fetchModels'));
+    fetchBtn.appendChild(icEl('refresh', 15, 'btn-ico'));
+    fetchBtn.appendChild(fetchLabel);
+    body.appendChild(fetchBtn);
+    var listWrap = mk('div');
+    body.appendChild(listWrap);
+
+    function renderModelsList() {
+      listWrap.innerHTML = '';
+      var models = p.models || [];
+      if (!models.length) { listWrap.appendChild(mk('div', 'empty-line', t('providers.noModels'))); return; }
+      models.forEach(function (m) {
+        var row = mk('label', 'model-row');
+        var cb = mk('input');
+        cb.type = 'checkbox';
+        cb.className = 'checkbox';
+        cb.checked = state.settings.activeProviderId === p.id && state.settings.activeModel === m;
+        cb.addEventListener('change', function () {
+          if (!cb.checked) return;
+          state.settings.activeProviderId = p.id;
+          state.settings.activeModel = m;
+          var c = currentConv();
+          if (c) { c.providerId = p.id; c.model = m; saveConvs(); }
+          saveSettings();
+          renderModelsList();
+          renderTopbar();
+          updateAttachHint();
+        });
+        row.appendChild(cb);
+        var main = mk('div', 'model-main');
+        main.appendChild(mk('div', 'model-name', m));
+        var isDefault = state.settings.activeProviderId === p.id && state.settings.activeModel === m;
+        main.appendChild(mk('div', 'model-meta', (isDefault ? t('models.default') + ' · ' : '') + P.typeById(p.type).name));
+        row.appendChild(main);
+        listWrap.appendChild(row);
+      });
+    }
+    renderModelsList();
+
+    fetchBtn.addEventListener('click', function () {
+      var base = (p.baseUrl || '').trim();
+      if (!base) { toast(t('providers.baseUrl')); return; }
+      fetchBtn.classList.add('loading');
+      fetchLabel.textContent = t('providers.fetching');
+      var prov = { id: p.id, type: p.type, baseUrl: base, apiKey: p.apiKey, protocol: p.protocol };
+      var req = P.buildModels(prov);
+      httpResult('GET', req.url, req.headers, '', function (status, rbody) {
+        fetchBtn.classList.remove('loading');
+        fetchLabel.textContent = t('providers.fetchModels');
+        if (status >= 200 && status < 300) {
+          var models = P.parseModels(prov, rbody);
+          if (models.length) {
+            p.models = models;
+            persist();
+            renderModelsList();
+            toast(models.length + ' ' + t('providers.modelsFound'));
+          } else toast(t('providers.noModels'));
+        } else {
+          toast(P.parseError(status, rbody));
+        }
+      });
+    });
+
+    body.appendChild(mk('div', 'hint-line', t('provider.footer')));
+  }
+
+  /* ---------------- preferences ---------------- */
+  function renderPrefs() {
+    var body = $('prefsBody');
+    body.innerHTML = '';
+    body.appendChild(mk('h1', 'pref-h', t('prefs.title')));
+    body.appendChild(mk('p', 'page-sub', t('prefs.sub')));
+
+    // theme
+    var s1 = mk('div', 'pref-section');
+    s1.appendChild(mk('div', 'pref-h', t('appearance.theme')));
+    var seg = mk('div', 'seg');
+    [['system', t('appearance.themeSystem')], ['light', t('appearance.themeLight')], ['dark', t('appearance.themeDark')]]
+      .forEach(function (pair) {
+        var b = mk('button', state.settings.theme === pair[0] ? 'sel' : '', pair[1]);
+        b.addEventListener('click', function () {
+          state.settings.theme = pair[0];
+          saveSettings(); applyTheme(); renderPrefs();
+        });
+        seg.appendChild(b);
+      });
+    s1.appendChild(seg);
+    body.appendChild(s1);
+
+    // accent
+    var s2 = mk('div', 'pref-section');
+    s2.appendChild(mk('div', 'pref-h', t('appearance.accent')));
+    var sw = mk('div', 'swatches');
+    ACCENTS.forEach(function (col) {
+      var b = mk('button', 'swatch' + (state.settings.accent === col ? ' sel' : ''));
+      b.style.background = col;
+      b.setAttribute('aria-label', col);
+      b.addEventListener('click', function () {
+        state.settings.accent = col;
+        saveSettings(); applyTheme(); renderPrefs();
+      });
+      sw.appendChild(b);
+    });
+    s2.appendChild(sw);
+    body.appendChild(s2);
+
+    // text size
+    var s3 = mk('div', 'pref-section');
+    s3.appendChild(mk('div', 'pref-h', t('appearance.fontSize')));
+    var sizeRow = mk('div', 'size-row');
+    sizeRow.appendChild(mk('span', 'aa', 'A'));
+    var rng = mk('input');
+    rng.type = 'range'; rng.min = '13'; rng.max = '21'; rng.step = '1';
+    rng.value = state.settings.fontSize;
+    rng.className = 'range';
+    var val = mk('span', 'size-val', state.settings.fontSize + ' px');
+    rng.addEventListener('input', function () {
+      state.settings.fontSize = parseInt(rng.value, 10);
+      val.textContent = rng.value + ' px';
+      applyTheme();
+    });
+    rng.addEventListener('change', function () { saveSettings(); });
+    sizeRow.appendChild(rng);
+    sizeRow.appendChild(mk('span', 'aa big', 'A'));
+    sizeRow.appendChild(val);
+    s3.appendChild(sizeRow);
+    body.appendChild(s3);
+
+    // language
+    var s4 = mk('div', 'pref-section');
+    var lh = mk('div', 'lang-head');
+    var lhLeft = mk('div');
+    lhLeft.appendChild(mk('div', 'pref-h', t('settings.language')));
+    lhLeft.appendChild(mk('div', 'pref-sub', t('language.hint')));
+    lh.appendChild(lhLeft);
+    var sw2 = mk('button', 'switch' + (state.settings.language === 'system' ? ' on' : ''));
+    sw2.setAttribute('aria-label', t('language.system'));
+    sw2.addEventListener('click', function () {
+      state.settings.language = state.settings.language === 'system' ? 'en' : 'system';
+      saveSettings(); refreshLang(); renderPrefs(); renderAll();
+    });
+    lh.appendChild(sw2);
+    s4.appendChild(lh);
+    var chips = mk('div', 'chips');
+    var opts = [{ code: 'en', name: 'English' }].concat(INDIAN_LANGS);
+    var limit = state.langExpanded ? opts.length : 9;
+    opts.slice(0, limit).forEach(function (l) {
+      var b = mk('button', 'chip-lg' + (state.settings.language === l.code ? ' sel' : ''), l.name);
+      b.addEventListener('click', function () {
+        state.settings.language = l.code;
+        saveSettings(); refreshLang(); renderPrefs(); renderAll();
+      });
+      chips.appendChild(b);
+    });
+    if (opts.length > limit) {
+      var more = mk('button', 'chip-lg more', '+ ' + (opts.length - limit) + ' ' + t('prefs.more'));
+      more.addEventListener('click', function () { state.langExpanded = true; renderPrefs(); });
+      chips.appendChild(more);
+    }
+    s4.appendChild(chips);
+    body.appendChild(s4);
+
+    // system prompt
+    var s5 = mk('div', 'pref-section');
+    var ph = mk('div', 'lang-head');
+    var phLeft = mk('div');
+    phLeft.appendChild(mk('div', 'pref-h', t('settings.systemPrompt')));
+    phLeft.appendChild(mk('div', 'pref-sub', t('settings.systemPromptSub')));
+    ph.appendChild(phLeft);
+    var editBtn = mk('button', 'btn btn-sm', t('chat.edit'));
+    editBtn.addEventListener('click', openSystemPromptPage);
+    ph.appendChild(editBtn);
+    s5.appendChild(ph);
+    var prev = mk('div', 'prompt-box', state.settings.systemPrompt || t('prefs.promptEmpty'));
+    s5.appendChild(prev);
+    body.appendChild(s5);
+
+    // data
+    var s6 = mk('div', 'pref-section');
+    var exp = mk('button', 'pref-row');
+    var expIco = mk('span', 'r-arrow'); expIco.innerHTML = ICON('download', 18);
+    exp.appendChild(expIco);
+    exp.appendChild(mk('span', 'r-title', t('nav.export')));
+    exp.addEventListener('click', function () { setView('export'); });
+    s6.appendChild(exp);
+    var clr = mk('button', 'pref-row');
+    var clrIco = mk('span', 'r-arrow'); clrIco.innerHTML = ICON('trash', 18);
+    clr.appendChild(clrIco);
+    var clrT = mk('span', 'r-title', t('settings.clearChats'));
+    clrT.style.color = 'var(--danger)';
+    clr.appendChild(clrT);
+    clr.addEventListener('click', function () {
+      confirmDialog(t('confirm.clearChats'), function () {
+        state.convs = [];
+        state.currentId = null;
+        saveConvs(); renderAll();
+        toast(t('toast.saved'));
+      });
+    });
+    s6.appendChild(clr);
+    body.appendChild(s6);
+
+    var credit = mk('div', 'credit', t('about.madeBy'));
+    body.appendChild(credit);
+  }
+
+  function openSystemPromptPage() {
+    openEditorSheet(t('settings.systemPrompt'), function (body) {
+      body.appendChild(mk('div', 'sheet-title', t('prompt.hint')));
+      var f = field(body, null, 'textarea', state.settings.systemPrompt);
+      return function () {
+        state.settings.systemPrompt = f.value;
+        var c = currentConv();
+        if (c) { c.systemPrompt = f.value; saveConvs(); }
+        saveSettings();
+        renderPrefs();
+      };
+    });
+  }
+
+  /* ---------------- export ---------------- */
+  function renderExport() {
+    var body = $('exportBody');
+    body.innerHTML = '';
+    body.appendChild(mk('h1', 'pref-h', t('export.title')));
+    body.appendChild(mk('p', 'page-sub', t('export.hint')));
+
+    var all = state.convs.slice().sort(function (a, b) { return b.updatedAt - a.updatedAt; });
+    var selCount = Object.keys(state.exportSel).length;
+
+    var sa = mk('div', 'select-all');
+    var cbAll = mk('input');
+    cbAll.type = 'checkbox';
+    cbAll.className = 'checkbox';
+    cbAll.checked = selCount > 0 && selCount === all.length;
+    cbAll.addEventListener('change', function () {
+      if (cbAll.checked) all.forEach(function (c) { state.exportSel[c.id] = true; });
+      else state.exportSel = {};
+      renderExport();
+    });
+    sa.appendChild(cbAll);
+    sa.appendChild(mk('div', 'r-title', t('export.selectAll') + ' · ' + all.length));
+    sa.appendChild(mk('div', 'sort', t('export.newestFirst')));
+    body.appendChild(sa);
+
+    var shown = all.slice(0, state.exportLimit);
+    shown.forEach(function (c) {
+      var row = mk('label', 'export-row');
+      var cb = mk('input');
+      cb.type = 'checkbox';
+      cb.className = 'checkbox';
+      cb.checked = !!state.exportSel[c.id];
+      cb.addEventListener('change', function () {
+        if (cb.checked) state.exportSel[c.id] = true; else delete state.exportSel[c.id];
+        updateSelectBar();
+      });
+      row.appendChild(cb);
+      var main = mk('div', 'r-main');
+      main.appendChild(mk('div', 'r-title', c.title || t('nav.newChat')));
+      main.appendChild(mk('div', 'r-sub', fmtDate(c.updatedAt) + ' · ' + msgLabel(c)));
+      row.appendChild(main);
+      body.appendChild(row);
+    });
+
+    if (all.length > shown.length) {
+      body.appendChild(loadMoreRow(function () {
+        state.exportLimit += 10;
+        renderExport();
+      }));
+    }
+    updateSelectBar();
+  }
+
+  function updateSelectBar() {
+    var ids = Object.keys(state.exportSel);
+    var n = ids.length;
+    $('selectBar').classList.toggle('hidden', n === 0);
+    $('selectCount').textContent = n + ' ' + t('export.selected');
+    $('exportGo').textContent = t('export.button') + ' ' + n;
+  }
+
+  function doExport() {
+    var ids = Object.keys(state.exportSel);
+    if (!ids.length) { toast(t('export.empty')); return; }
+    var picked = state.convs.filter(function (c) { return state.exportSel[c.id]; });
+    picked.sort(function (a, b) { return b.updatedAt - a.updatedAt; });
+    var json = JSON.stringify(exportPayload(picked), null, 2);
+    if (window.Android && window.Android.shareText) window.Android.shareText(json);
+    state.exportSel = {};
+    setView('chats');
+  }
+
+  /* ---------------- sheets ---------------- */
+  function closeSheet() {
+    $('sheet').classList.remove('open');
+    $('editorSheet').classList.remove('open');
+    $('sheetScrim').classList.remove('show');
+  }
+  function openSheet(items, title) {
+    var sheet = $('sheet');
+    sheet.innerHTML = '';
+    if (title) sheet.appendChild(mk('div', 'sheet-title', title));
+    items.forEach(function (it) {
+      var b = mk('button', 'sheet-item' + (it.danger ? ' danger' : ''));
+      var ic = mk('span', 'di');
+      ic.innerHTML = ICON(it.icon, 18);
+      b.appendChild(ic);
+      b.appendChild(mk('span', null, it.label));
+      b.addEventListener('click', function () { closeSheet(); if (it.action) it.action(); });
+      sheet.appendChild(b);
+    });
+    $('sheetScrim').classList.add('show');
+    raf(function () { sheet.classList.add('open'); });
+  }
+  function openEditorSheet(title, build, submitLabel) {
+    var sheet = $('editorSheet');
+    sheet.innerHTML = '';
+    sheet.appendChild(mk('div', 'sheet-title', title));
+    var submit = build(sheet);
+    var row = mk('div', 'sheet-actions');
+    var cancel = mk('button', 'btn btn-ghost', t('common.cancel'));
+    cancel.addEventListener('click', closeSheet);
+    var save = mk('button', 'btn btn-primary', submitLabel || t('common.save'));
+    save.addEventListener('click', function () {
+      var ok = submit ? submit() : true;
+      if (ok !== false) closeSheet();
+    });
+    row.appendChild(cancel);
+    row.appendChild(save);
+    sheet.appendChild(row);
+    $('sheetScrim').classList.add('show');
+    raf(function () { sheet.classList.add('open'); });
+  }
   function confirmDialog(msg, onYes) {
     openSheet([
       { icon: 'alert', label: msg, action: function () { } },
@@ -831,382 +1419,50 @@
     ]);
   }
 
-  /* ---------------- settings ---------------- */
-  function openSettings() {
-    closeDrawer();
-    renderSettings();
-    openOverlay('settingsOverlay');
-  }
-  function closeSettings() { $('settingsOverlay').classList.remove('open'); }
-
-  function group(parent, title) {
-    var g = mk('div', 'group');
-    if (title) g.appendChild(mk('div', 'group-title', title));
-    var card = mk('div', 'card');
-    g.appendChild(card);
-    parent.appendChild(g);
-    return card;
-  }
-  function row(card, icon, title, sub, value, onClick, danger) {
-    var r = mk('div', 'row' + (danger ? ' danger' : ''));
-    if (icon) r.appendChild(icEl(icon, 20, 'r-ico'));
-    var main = mk('div', 'r-main');
-    main.appendChild(mk('div', 'r-title', title));
-    if (sub) main.appendChild(mk('div', 'r-sub', sub));
-    r.appendChild(main);
-    if (value != null) r.appendChild(mk('div', 'r-val', value));
-    if (onClick) {
-      var arrow = mk('div', 'r-arrow'); arrow.innerHTML = ICON('chevronRight', 18);
-      r.appendChild(arrow);
-      r.addEventListener('click', onClick);
-    }
-    card.appendChild(r);
-    return r;
+  /* ---------------- render / events ---------------- */
+  function updateComposerState() {
+    var hasProvider = (state.settings.providers || []).length > 0;
+    var inp = $('input');
+    inp.disabled = !hasProvider;
+    inp.setAttribute('placeholder', hasProvider ? t('chat.placeholder') : t('welcome.composerHint'));
+    $('sendBtn').disabled = !hasProvider;
   }
 
-  function renderSettings() {
-    var body = $('settingsBody');
-    body.innerHTML = '';
-    $('settingsTitle').textContent = t('nav.settings');
-
-    var c1 = group(body, null);
-    row(c1, 'plug', t('settings.providers'), t('settings.providersSub'), null, openProvidersPage);
-    row(c1, 'layers', t('settings.models'), t('settings.modelsSub'), currentModelLabel(), openModelsPage);
-    row(c1, 'fileText', t('settings.systemPrompt'), t('settings.systemPromptSub'), null, openSystemPromptPage);
-
-    var c2 = group(body, null);
-    row(c2, 'palette', t('settings.appearance'), t('settings.appearanceSub'), null, openAppearancePage);
-    row(c2, 'globe', t('settings.language'), t('settings.languageSub'), langLabel(), openLanguagePage);
-
-    var c3 = group(body, null);
-    row(c3, 'trash', t('settings.clearChats'), t('settings.clearChatsSub'), null, function () {
-      confirmDialog(t('confirm.clearChats'), function () {
-        state.convs = [];
-        state.currentId = null;
-        saveConvs(); renderAll();
-        toast(t('toast.saved'));
-      });
-    }, true);
-
-    var note = mk('div', 'about-note');
-    note.appendChild(mk('b', null, t('about.madeBy')));
-    body.appendChild(note);
-  }
-
-  function currentModelLabel() {
-    var c = currentConv();
-    var m = (c && c.model) || state.settings.activeModel;
-    return m || t('models.choose');
-  }
-  function langLabel() {
-    if (!state.settings.language || state.settings.language === 'system') return t('language.system');
-    if (state.settings.language === 'en') return 'English';
-    for (var i = 0; i < INDIAN_LANGS.length; i++) if (INDIAN_LANGS[i].code === state.settings.language) return INDIAN_LANGS[i].name;
-    return 'English';
-  }
-
-  /* ---- providers ---- */
-  function openProvidersPage() {
-    $('editorTitle').textContent = t('providers.title');
-    var body = $('editorBody');
-    body.innerHTML = '';
-    var card = mk('div', 'card');
-    var list = state.settings.providers || [];
-    if (!list.length) {
-      body.appendChild(mk('div', 'hint', t('providers.none')));
-    } else {
-      list.forEach(function (p) {
-        row(card, 'plug', p.name, (P.typeById(p.type).name), (p.models || []).length + '', function () {
-          openProviderEditor(p);
-        });
-      });
-      body.appendChild(card);
-    }
-    var add = mk('button', 'btn btn-primary btn-block');
-    add.appendChild(icEl('plus', 18, 'btn-ico'));
-    add.appendChild(mk('span', 'btn-label', t('providers.add')));
-    add.style.marginTop = '14px';
-    add.addEventListener('click', function () { openProviderEditor(null); });
-    body.appendChild(add);
-    openOverlay('editorOverlay');
-  }
-
-  function openProviderEditor(p) {
-    var isNew = !p;
-    var draft = p ? JSON.parse(JSON.stringify(p)) : {
-      id: uid(), type: 'openai', name: 'OpenAI', baseUrl: P.typeById('openai').baseUrl,
-      apiKey: '', protocol: 'openai', models: P.typeById('openai').models.slice()
-    };
-    $('editorTitle').textContent = isNew ? t('providers.add') : draft.name;
-    var body = $('editorBody');
-    body.innerHTML = '';
-
-    var typeWrap = mk('div', 'field');
-    typeWrap.appendChild(mk('label', null, t('providers.type')));
-    var sel = mk('select');
-    P.TYPES.forEach(function (ty) {
-      var o = mk('option', null, ty.name); o.value = ty.id;
-      if (ty.id === draft.type) o.selected = true;
-      sel.appendChild(o);
-    });
-    typeWrap.appendChild(sel);
-    body.appendChild(typeWrap);
-
-    var nameF = field(body, t('providers.name'), 'text', draft.name);
-    var baseF = field(body, t('providers.baseUrl'), 'text', draft.baseUrl);
-    var keyF = field(body, t('providers.apiKey'), 'password', draft.apiKey);
-    keyF.setAttribute('autocomplete', 'off');
-
-    var modelsHint = mk('div', 'hint');
-    function updateModelsHint() { modelsHint.textContent = (draft.models || []).length + ' ' + t('providers.models'); }
-    updateModelsHint();
-    body.appendChild(modelsHint);
-
-    var fetchBtn = mk('button', 'btn btn-block');
-    var fetchLabel = mk('span', 'btn-label', t('providers.fetchModels'));
-    fetchBtn.appendChild(icEl('refresh', 18, 'btn-ico'));
-    fetchBtn.appendChild(fetchLabel);
-    fetchBtn.style.marginBottom = '12px';
-    fetchBtn.addEventListener('click', function () {
-      var key = keyF.value.trim();
-      var base = baseF.value.trim();
-      if (!base) { toast(t('providers.baseUrl')); return; }
-      fetchBtn.classList.add('loading');
-      fetchLabel.textContent = t('providers.fetching');
-      var prov = { id: draft.id, type: sel.value, baseUrl: base, apiKey: key, protocol: P.typeById(sel.value).protocol };
-      var req = P.buildModels(prov);
-      httpResult('GET', req.url, req.headers, '', function (status, rbody) {
-        fetchBtn.classList.remove('loading');
-        fetchLabel.textContent = t('providers.fetchModels');
-        if (status >= 200 && status < 300) {
-          var models = P.parseModels(prov, rbody);
-          if (models.length) {
-            draft.models = models;
-            updateModelsHint();
-            toast(models.length + ' ' + t('providers.modelsFound'));
-          } else toast(t('providers.noModels'));
-        } else {
-          toast(P.parseError(status, rbody));
-        }
-      });
-    });
-    body.appendChild(fetchBtn);
-
-    sel.addEventListener('change', function () {
-      var ty = P.typeById(sel.value);
-      draft.type = sel.value;
-      draft.protocol = ty.protocol;
-      nameF.value = ty.name;
-      if (ty.baseUrl) baseF.value = ty.baseUrl;
-      draft.models = (ty.models || []).slice();
-      updateModelsHint();
-    });
-
-    var row2 = mk('div', 'btn-row');
-    if (!isNew) {
-      var del = mk('button', 'btn btn-danger', t('common.delete'));
-      del.addEventListener('click', function () {
-        confirmDialog(t('confirm.deleteProvider'), function () {
-          state.settings.providers = state.settings.providers.filter(function (x) { return x.id !== draft.id; });
-          if (state.settings.activeProviderId === draft.id) {
-            state.settings.activeProviderId = state.settings.providers.length ? state.settings.providers[0].id : null;
-          }
-          saveSettings(); closeEditor(); openProvidersPage();
-        });
-      });
-      row2.appendChild(del);
-    }
-    var save = mk('button', 'btn btn-primary', t('common.save'));
-    save.addEventListener('click', function () {
-      draft.name = nameF.value.trim() || P.typeById(sel.value).name;
-      draft.type = sel.value;
-      draft.protocol = P.typeById(sel.value).protocol;
-      draft.baseUrl = baseF.value.trim();
-      draft.apiKey = keyF.value.trim();
-      var list = state.settings.providers;
-      var idx = -1;
-      for (var i = 0; i < list.length; i++) if (list[i].id === draft.id) idx = i;
-      if (idx >= 0) list[idx] = draft; else list.push(draft);
-      if (!state.settings.activeProviderId) state.settings.activeProviderId = draft.id;
-      if (!state.settings.activeModel && (draft.models || []).length) state.settings.activeModel = draft.models[0];
-      saveSettings();
-      closeEditor(); openProvidersPage();
-      renderSettings();
-    });
-    row2.appendChild(save);
-    body.appendChild(row2);
-
-    var cancel = mk('button', 'btn btn-block', t('common.cancel'));
-    cancel.style.marginTop = '10px';
-    cancel.addEventListener('click', function () { closeEditor(); openProvidersPage(); });
-    body.appendChild(cancel);
-
-    openOverlay('editorOverlay');
-  }
-
-  /* ---- models ---- */
-  function openModelsPage() {
-    $('editorTitle').textContent = t('settings.models');
-    var body = $('editorBody');
-    body.innerHTML = '';
-    var providers = state.settings.providers || [];
-    if (!providers.length) {
-      body.appendChild(mk('div', 'hint', t('providers.none')));
-      openOverlay('editorOverlay');
-      return;
-    }
-    providers.forEach(function (p) {
-      var card = group(body, p.name);
-      var models = p.models || [];
-      if (!models.length) {
-        row(card, null, t('providers.noModels'), null, null, null);
-      }
-      models.forEach(function (m) {
-        var isSel = state.settings.activeProviderId === p.id && state.settings.activeModel === m;
-        row(card, isSel ? 'check' : null, m, null, null, function () {
-          state.settings.activeProviderId = p.id;
-          state.settings.activeModel = m;
-          var c = currentConv();
-          if (c) { c.providerId = p.id; c.model = m; saveConvs(); }
-          saveSettings();
-          renderAll();
-          renderSettings();
-          openModelsPage();
-        });
-      });
-    });
-    openOverlay('editorOverlay');
-  }
-
-  /* ---- system prompt ---- */
-  function openSystemPromptPage() {
-    openEditor(t('settings.systemPrompt'), function (body) {
-      body.appendChild(mk('div', 'hint', t('prompt.hint')));
-      var f = field(body, null, 'textarea', state.settings.systemPrompt);
-      return function () {
-        state.settings.systemPrompt = f.value;
-        var c = currentConv();
-        if (c) { c.systemPrompt = f.value; saveConvs(); }
-        saveSettings();
-        renderSettings();
-      };
-    });
-  }
-
-  /* ---- appearance ---- */
-  function openAppearancePage() {
-    $('editorTitle').textContent = t('settings.appearance');
-    var body = $('editorBody');
-    body.innerHTML = '';
-
-    var c1 = group(body, t('appearance.theme'));
-    var seg = mk('div', 'seg');
-    [['system', t('appearance.themeSystem')], ['light', t('appearance.themeLight')], ['dark', t('appearance.themeDark')]]
-      .forEach(function (pair) {
-        var b = mk('button', state.settings.theme === pair[0] ? 'sel' : '', pair[1]);
-        b.addEventListener('click', function () {
-          state.settings.theme = pair[0];
-          saveSettings(); applyTheme(); openAppearancePage();
-        });
-        seg.appendChild(b);
-      });
-    c1.appendChild(seg);
-    c1.style.padding = '14px';
-
-    var c2 = group(body, t('appearance.accent'));
-    var sw = mk('div', 'swatches');
-    ACCENTS.forEach(function (col) {
-      var s = mk('div', 'swatch' + (state.settings.accent === col ? ' sel' : ''));
-      s.style.background = col;
-      s.addEventListener('click', function () {
-        state.settings.accent = col;
-        saveSettings(); applyTheme(); openAppearancePage();
-      });
-      sw.appendChild(s);
-    });
-    c2.appendChild(sw);
-    c2.style.padding = '14px';
-
-    var c3 = group(body, t('appearance.fontSize'));
-    var wrap = mk('div');
-    wrap.style.padding = '14px';
-    var rng = mk('input'); rng.type = 'range'; rng.min = '13'; rng.max = '21'; rng.step = '1';
-    rng.value = state.settings.fontSize; rng.className = 'range';
-    var lab = mk('div', 'hint', state.settings.fontSize + 'px');
-    rng.addEventListener('input', function () {
-      state.settings.fontSize = parseInt(rng.value, 10);
-      lab.textContent = rng.value + 'px';
-      applyTheme();
-    });
-    rng.addEventListener('change', function () { saveSettings(); });
-    wrap.appendChild(rng); wrap.appendChild(lab);
-    c3.appendChild(wrap);
-
-    openOverlay('editorOverlay');
-  }
-
-  /* ---- language ---- */
-  function openLanguagePage() {
-    $('editorTitle').textContent = t('settings.language');
-    var body = $('editorBody');
-    body.innerHTML = '';
-    body.appendChild(mk('div', 'hint', t('language.hint')));
-    var card = mk('div', 'card');
-    function pick(code) {
-      state.settings.language = code;
-      saveSettings();
-      refreshLang();
-      renderAll();
-      openLanguagePage();
-    }
-    row(card, state.settings.language === 'system' ? 'check' : null, t('language.system'), null, null, function () { pick('system'); });
-    row(card, state.settings.language === 'en' ? 'check' : null, 'English', null, null, function () { pick('en'); });
-    INDIAN_LANGS.forEach(function (l) {
-      row(card, state.settings.language === l.code ? 'check' : null, l.name, null, null, function () { pick(l.code); });
-    });
-    body.appendChild(card);
-    openOverlay('editorOverlay');
-  }
-
-  /* ---------------- model chip ---------------- */
-  function updateModelChip() {
-    var c = currentConv();
-    var m = (c && c.model) || state.settings.activeModel;
-    $('modelChipText').textContent = m || t('models.choose');
-  }
-
-  /* ---------------- render orchestration ---------------- */
   function renderAll() {
-    renderDrawer();
-    renderMessages();
-    updateModelChip();
-    var c = currentConv();
-    $('chatTitle').textContent = c && c.title ? c.title : t('nav.newChat');
+    renderTopbar();
+    renderTabbar();
+    updateComposerState();
+    refreshView(state.view || 'chat');
   }
 
-  /* ---------------- composer ---------------- */
   function autoGrow(ta) {
     ta.style.height = 'auto';
-    ta.style.height = Math.min(ta.scrollHeight, 140) + 'px';
+    ta.style.height = Math.min(ta.scrollHeight, 132) + 'px';
   }
 
   function wireEvents() {
-    $('menuBtn').addEventListener('click', openDrawer);
-    $('drawerClose').addEventListener('click', closeDrawer);
-    $('scrim').addEventListener('click', closeDrawer);
-    $('newChat').addEventListener('click', function () {
-      newConv(); saveConvs(); closeDrawer(); clearAttachments(); renderAll();
-      $('input').focus();
+    Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
+      b.addEventListener('click', function () { setView(b.getAttribute('data-view')); });
     });
-    $('openSettings').addEventListener('click', openSettings);
-    $('openExport').addEventListener('click', openExportPage);
-    $('settingsBack').addEventListener('click', closeSettings);
-    $('editorBack').addEventListener('click', closeEditor);
-    $('modelChip').addEventListener('click', openModelsPage);
+    $('moreBtn').addEventListener('click', moreMenu);
+    $('backBtn').addEventListener('click', function () { setView(state.view === 'provider' ? 'models' : 'chat'); });
+    $('closePageBtn').addEventListener('click', function () { setView('chats'); });
+    $('modelChip').addEventListener('click', openModelPicker);
+    $('sheetScrim').addEventListener('click', closeSheet);
+    $('addProvider').addEventListener('click', function () {
+      state.providerId = null;
+      setView('provider');
+    });
+    $('exportGo').addEventListener('click', doExport);
+    $('exportCancel').addEventListener('click', function () {
+      state.exportSel = {};
+      setView('chats');
+    });
 
     $('sendBtn').addEventListener('click', function () {
       var v = $('input').value;
-      $('input').value = ''; autoGrow($('input'));
+      $('input').value = '';
+      autoGrow($('input'));
       sendMessage(v);
     });
     $('stopBtn').addEventListener('click', stopStreaming);
@@ -1221,9 +1477,18 @@
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         var v = input.value;
-        input.value = ''; autoGrow(input);
+        input.value = '';
+        autoGrow(input);
         sendMessage(v);
       }
+    });
+
+    $('messages').addEventListener('click', function (e) {
+      var cp = e.target.closest && e.target.closest('.code-copy');
+      if (!cp) return;
+      var code = decodeURIComponent(cp.getAttribute('data-code'));
+      if (window.Android) window.Android.copyText(code);
+      toast(t('toast.copied'));
     });
 
     if (window.matchMedia) {
@@ -1237,10 +1502,14 @@
   /* ---------------- back handling ---------------- */
   window.Saathi = {
     onBack: function () {
-      if ($('editorOverlay').classList.contains('open')) { closeEditor(); return true; }
-      if ($('settingsOverlay').classList.contains('open')) { closeSettings(); return true; }
-      if (document.getElementById('dynSheet')) { closeSheet(); return true; }
-      if ($('drawer').classList.contains('open')) { closeDrawer(); return true; }
+      if ($('sheet').classList.contains('open') || $('editorSheet').classList.contains('open')) {
+        closeSheet(); return true;
+      }
+      if (state.view === 'provider' || state.view === 'export') {
+        setView(state.view === 'provider' ? 'models' : 'chats');
+        return true;
+      }
+      if (state.view !== 'chat') { setView('chat'); return true; }
       return false;
     }
   };
@@ -1250,7 +1519,6 @@
     var el = document.getElementById('splash');
     if (!el) return;
     var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    // hold so the whole intro reads (about 2.5 s), then cross-fade to the app
     var hold = reduce ? 350 : 2600;
     setTimeout(function () {
       el.classList.add('hide');
@@ -1272,6 +1540,8 @@
     else state.currentId = state.convs.slice().sort(function (a, b) { return b.updatedAt - a.updatedAt; })[0].id;
 
     renderAttachBar();
+    state.view = null;
+    setView('chat');
     renderAll();
     dismissSplash();
   }
