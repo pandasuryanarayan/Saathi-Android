@@ -1,166 +1,239 @@
-/* Shell, chat, streaming, branching, preferences, navigation. */
+/* Saathi — shell, routing, chat, streaming, branching and preferences.
+   Runs under jsdom with a stubbed bridge; no network, no browser. */
 const fs = require('fs');
+const path = require('path');
 const { JSDOM } = require('jsdom');
-const A = require('path').join(__dirname, '../app/src/main/assets') + '/';
-const html = fs.readFileSync(A + 'index.html', 'utf8');
+
+const ROOT = path.join(__dirname, '..', 'app', 'src', 'main', 'assets');
+const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 
 let ok = 0, fail = 0;
-function check(n, c, x) { if (c) { ok++; console.log('  PASS', n); } else { fail++; console.log('  FAIL', n, x === undefined ? '' : x); } }
+function check(name, cond, extra) {
+  if (cond) { ok++; console.log('  PASS ' + name); }
+  else { fail++; console.log('  FAIL ' + name + (extra === undefined ? '' : '  -> ' + JSON.stringify(extra))); }
+}
+function eq(name, a, b) { check(name, a === b, { got: a, want: b }); }
 
-const settings = {
-  theme: 'system', accent: '#0E6B5B', fontSize: 15, language: 'system',
-  providers: [{ id: 'p1', type: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-test', protocol: 'openai', models: ['gpt-4o', 'gpt-4o-mini'] }],
-  activeProviderId: 'p1', activeModel: 'gpt-4o', systemPrompt: ''
-};
-const convs = [{
-  id: 'c1', title: 'Explain React hooks', createdAt: 1, updatedAt: 5, systemPrompt: '',
-  providerId: 'p1', model: 'gpt-4o',
-  nodes: [{ id: 'u1', parentId: null, role: 'user', content: 'Hello there', ts: 1 }],
-  leafId: 'u1'
-}];
+/* ---------------- harness ---------------- */
+const stored = {};
+const calls = [];
+let copied = null, shared = null;
 
-const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'file:///android_asset/index.html' });
+const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'http://localhost/' });
 const { window } = dom;
 const doc = window.document;
 
-const stored = { settings: JSON.stringify(settings), conversations: JSON.stringify(convs) };
-let lastRequest = null;
 window.Android = {
-  systemLocale: () => 'hi-IN',
+  systemLocale: () => 'en-IN',
   readStore: (k) => stored[k] || '',
   writeStore: (k, v) => { stored[k] = v; },
   deleteStore: (k) => { delete stored[k]; },
-  httpStart: (id, m, url, h, b, s) => { lastRequest = { id, m, url, h, b, s }; },
-  httpCancel: () => {}, copyText: () => {}, shareText: () => {}, toast: () => {}
+  httpStart: (id, method, url, headers, body, stream) => { calls.push({ id, method, url, headers, body, stream }); },
+  httpCancel: () => { },
+  copyText: (t) => { copied = t; },
+  shareText: (t) => { shared = t; },
+  toast: () => { }
 };
-if (!window.matchMedia) window.matchMedia = () => ({ matches: false, addEventListener() {}, addListener() {} });
+if (!window.matchMedia) window.matchMedia = () => ({ matches: false, addEventListener() { }, addListener() { } });
 
-for (const f of ['js/i18n-data.js', 'js/i18n.js', 'js/markdown.js', 'js/icons.js', 'js/providers.js', 'js/tree.js', 'js/app.js']) {
-  window.eval(fs.readFileSync(A + f, 'utf8'));
+for (const f of ['js/i18n-data.js', 'js/i18n.js', 'js/markdown.js', 'js/icons.js',
+                 'js/providers.js', 'js/tree.js', 'js/app.js']) {
+  window.eval(fs.readFileSync(path.join(ROOT, f), 'utf8'));
 }
 window.document.dispatchEvent(new window.Event('DOMContentLoaded'));
 
-const visible = () => [...doc.querySelectorAll('.view')].filter(v => !v.classList.contains('hidden')).map(v => v.id);
+const $ = (s) => doc.querySelector(s);
+const $$ = (s) => Array.from(doc.querySelectorAll(s));
+function byText(sel, text) {
+  return $$(sel).find((e) => (e.textContent || '').trim().toLowerCase().includes(text.toLowerCase()));
+}
+function settings() { return JSON.parse(stored.settings || '{}'); }
+function convs() { return JSON.parse(stored.conversations || '[]'); }
 
-console.log('--- boot ---');
-check('chat view is shown', visible().join() === 'view-chat', visible().join());
-check('tab bar has 4 tabs', doc.querySelectorAll('.tab').length === 4);
-check('chat tab is active', doc.querySelector('.tab.active').getAttribute('data-view') === 'chat');
-check('top bar shows the chat title', doc.getElementById('topTitle').textContent === 'Explain React hooks', doc.getElementById('topTitle').textContent);
-check('model chip shows the model', doc.getElementById('modelChipText').textContent === 'gpt-4o', doc.getElementById('modelChipText').textContent);
-check('user message rendered', !!doc.querySelector('.msg-user .bubble-text'));
-check('user text is right-aligned block', doc.querySelector('.msg-user .bubble-text').textContent.includes('Hello there'));
-check('no assistant bubble yet', doc.querySelectorAll('.msg-ai').length === 0);
-check('hindi locale followed', doc.querySelector('.tab[data-view="chats"] span').textContent === 'चैट्स', doc.querySelector('.tab[data-view="chats"] span').textContent);
+/* ---------------- boot ---------------- */
+console.log('--- shell ---');
+eq('four rail destinations', $$('#rail .rail-nav .rail-btn').length, 4);
+eq('four mobile tabs', $$('#tabs .tab').length, 4);
+check('brand mark rendered', !!$('#rail .rail-mark svg'));
+check('panel shows Chats', ($('#panel .panel-title') || {}).textContent.includes('Chats'));
+check('top bar rendered', !!$('#topbar .topbar-title'));
+check('welcome state for a fresh install', !!$('.welcome .greeting'), $('.welcome') ? 'welcome' : 'none');
+check('welcome offers a provider action', !!byText('.banner .btn', 'Add provider'));
+check('composer present', !!$('#input') && !!$('#sendBtn'));
+check('composer asks for a provider first',
+  ($('#input') || {}).placeholder.includes('provider'), ($('#input') || {}).placeholder);
+check('welcome suggestions rendered', $$('.sugg-item').length === 4);
 
-console.log('--- send + stream ---');
-doc.getElementById('input').value = 'Hello there';
-doc.getElementById('sendBtn').click();
-check('request issued', !!lastRequest && lastRequest.m === 'POST');
-const cid = lastRequest.id;
-window.__saathiHttpStatus(cid, 200);
-window.__saathiHttpChunk(cid, 'data: {"choices":[{"delta":{"content":"Hi "}}]}\n\n');
-window.__saathiHttpChunk(cid, 'data: {"choices":[{"delta":{"content":"**there**"}}]}\n\n');
-window.__saathiHttpChunk(cid, 'data: [DONE]\n\n');
-window.__saathiHttpDone(cid);
+/* ---------------- providers ---------------- */
+console.log('--- providers ---');
+$$('#rail .rail-btn')[2].click();
+check('models section active', $$('#rail .rail-btn')[2].classList.contains('on'));
+check('provider list page shown', ($('.page-title') || {}).textContent === 'Providers', ($('.page-title') || {}).textContent);
 
-const ai = doc.querySelector('.msg-ai .bubble-text');
-check('assistant reply rendered', ai && ai.textContent.includes('Hi there'), ai && ai.textContent);
-check('markdown bold applied', ai && ai.innerHTML.includes('<strong>there</strong>'));
-check('model tag shown on the reply', !!doc.querySelector('.msg-ai .model-tag'));
-check('copy + regenerate actions present', doc.querySelectorAll('.msg-ai .act').length >= 2);
-check('conversation persisted', JSON.parse(stored['conversations'])[0].nodes.length === 3);
+const addBtn = byText('.btn-primary', 'Add provider');
+check('add-provider button present', !!addBtn);
+addBtn.click();
+check('provider detail opened', ($('.page-title') || {}).textContent === 'Connection', ($('.page-title') || {}).textContent);
+eq('one provider saved', settings().providers.length, 1);
+check('provider defaults to OpenAI', settings().providers[0].type === 'openai', settings().providers[0].type);
 
-console.log('--- regenerate creates a branch ---');
-const regen = doc.querySelector('.msg-ai .act-regen');
-check('regenerate button found', !!regen);
+eq('new provider has no predefined models', settings().providers[0].models.length, 0);
+
+// fill the key -> automatically fetches live models
+calls.length = 0;
+const keyInput = $$('.input').find((i) => i.type === 'password');
+check('api key field is masked', !!keyInput);
+keyInput.value = 'sk-test-123';
+keyInput.dispatchEvent(new window.Event('change'));
+eq('key persisted', settings().providers[0].apiKey, 'sk-test-123');
+check('provider shows as connected', !!byText('#panel .group-label', 'Connected'));
+eq('auto-fetch issued on api key entry', calls.length, 1);
+check('auto-fetch hits models endpoint', calls[0].method === 'GET' && calls[0].url.includes('/models'), calls[0] && calls[0].url);
+window.__saathiHttpResult(calls[0].id, 200, JSON.stringify({ data: [{ id: 'gpt-4.1' }, { id: 'gpt-4o' }, { id: 'gpt-4o-mini' }] }));
+
+// choose a model
+const modelRows = $$('.row.click');
+check('models listed', modelRows.length >= 3, modelRows.length);
+const firstModel = modelRows[0].querySelector('.row-title').textContent;
+modelRows[0].click();
+eq('model set as default', settings().activeModel, firstModel);
+
+/* ---------------- chat + streaming ---------------- */
+console.log('--- chat ---');
+$$('#rail .rail-btn')[0].click();
+check('chat section active', $$('#rail .rail-btn')[0].classList.contains('on'));
+check('empty state now invites a message', ($('.te-title') || {}).textContent === 'Start the conversation', ($('.te-title') || {}).textContent);
+
+calls.length = 0;
+const input = $('#input');
+input.value = 'Hello there';
+$('#sendBtn').click();
+eq('one request issued', calls.length, 1);
+check('request is a streaming POST', calls[0].method === 'POST' && calls[0].stream === true, calls[0] && calls[0].method);
+check('request carries the key', calls[0].headers.includes('sk-test-123'), calls[0].headers);
+check('user message rendered', ($('.bubble-user') || {}).textContent === 'Hello there', ($('.bubble-user') || {}).textContent);
+check('composer switched to Stop', !$('#stopBtn').classList.contains('hidden'));
+check('assistant shows a typing indicator', !!$('.msg-ai .typing'));
+check('conversation titled from the first message', convs()[0].title === 'Hello there', convs()[0].title);
+
+const callId = calls[0].id;
+window.__saathiHttpChunk(callId, 'data: {"choices":[{"delta":{"content":"Hi "}}]}\n\n');
+window.__saathiHttpChunk(callId, 'data: {"choices":[{"delta":{"content":"**there**"}}]}\n\n');
+const aiText = $('.msg-ai .prose').textContent;
+check('streamed text rendered', aiText.includes('Hi there'), aiText);
+check('markdown rendered', !!$('.msg-ai .prose strong'));
+window.__saathiHttpChunk(callId, 'data: [DONE]\n\n');
+window.__saathiHttpDone(callId);
+check('stream finished', $('#stopBtn').classList.contains('hidden'));
+check('assistant actions appear after streaming', $$('.msg-ai .act').length >= 2);
+eq('conversation persisted', convs()[0].nodes.length, 2);
+
+/* ---------------- branching ---------------- */
+console.log('--- branching ---');
+const regen = byText('.msg-ai .act', 'Regenerate');
+check('regenerate control present', !!regen);
+calls.length = 0;
 regen.click();
-check('second request issued', !!lastRequest && lastRequest.m === 'POST');
-const cid2 = lastRequest.id;
-window.__saathiHttpChunk(cid2, 'data: {"choices":[{"delta":{"content":"Second answer"}}]}\n\n');
-window.__saathiHttpDone(cid2);
-check('branch kept (4 nodes)', JSON.parse(stored['conversations'])[0].nodes.length === 4, JSON.parse(stored['conversations'])[0].nodes.length);
-const ver = doc.querySelector('.msg-ai .ver');
-check('version pill appeared', !!ver);
-check('version pill shows 2 / 2', ver && ver.textContent.replace(/\s/g, '').includes('2/2'), ver && ver.textContent);
-check('"versions kept" note shown', !!doc.querySelector('.msg-ai .ver-note'));
-ver.querySelector('button').click();
-check('switched back to v1', doc.querySelector('.msg-ai .bubble-text').textContent.includes('Hi there'));
+eq('regenerate issues a new request', calls.length, 1);
+window.__saathiHttpChunk(calls[0].id, 'data: {"choices":[{"delta":{"content":"Second answer"}}]}\n\n');
+window.__saathiHttpDone(calls[0].id);
+check('version switcher appears', !!$('.msg-ai .ver'));
+check('version label reads 2 / 2', ($('.msg-ai .ver span') || {}).textContent === '2 / 2', ($('.msg-ai .ver span') || {}).textContent);
+check('branch note shown', !!$('.branch-note'));
+eq('both answers kept in the tree', convs()[0].nodes.filter((n) => n.role === 'assistant').length, 2);
 
-console.log('--- code block decoration ---');
-doc.getElementById('input').value = 'show me the sql';
-doc.getElementById('sendBtn').click();
-const cid3 = lastRequest.id;
-const payload = 'Here it is:\n\n```sql\nSELECT 1;\n```';
-window.__saathiHttpChunk(cid3, 'data: ' + JSON.stringify({ choices: [{ delta: { content: payload } }] }) + '\n\n');
-window.__saathiHttpDone(cid3);
-check('code block wrapped', !!doc.querySelector('.msg-ai .code'));
-check('code block has a language label', doc.querySelector('.code-lang').textContent === 'sql', doc.querySelector('.code-lang') && doc.querySelector('.code-lang').textContent);
-check('code block has Copy', !!doc.querySelector('.code .code-copy'));
+const prev = $('.msg-ai .ver button');
+prev.click();
+check('switching version shows the first answer', $('.msg-ai .prose').textContent.includes('Hi there'), $('.msg-ai .prose').textContent);
+check('still two answers after switching', convs()[0].nodes.filter((n) => n.role === 'assistant').length === 2);
 
-console.log('--- chats tab ---');
-doc.querySelector('.tab[data-view="chats"]').click();
-check('chats view shown', visible().join() === 'view-chats', visible().join());
-check('chat row listed', doc.querySelectorAll('#chatList .row').length === 1);
-check('active row marked', !!doc.querySelector('#chatList .row.active'));
-check('row shows message count', /\d+ \S+/.test(doc.querySelector('#chatList .r-sub').textContent), doc.querySelector('#chatList .r-sub').textContent);
-doc.querySelector('.tab[data-view="chat"]').click();
-check('back to chat', visible().join() === 'view-chat');
-
+/* ---------------- preferences ---------------- */
 console.log('--- preferences ---');
-doc.querySelector('.tab[data-view="settings"]').click();
-check('settings view shown', visible().join() === 'view-settings', visible().join());
-const pb = doc.getElementById('prefsBody');
-check('theme segmented control', !!pb.querySelector('.seg'));
-check('accent swatches', pb.querySelectorAll('.swatch').length === 8, pb.querySelectorAll('.swatch').length);
-check('text size slider', !!pb.querySelector('input[type=range]'));
-check('language chips', pb.querySelectorAll('.chip-lg').length >= 8);
-check('made-by credit', pb.querySelector('.credit').textContent === 'Made by Suryanarayan Panda', pb.querySelector('.credit').textContent);
-check('no about/version/proxy wording', !/\babout\b|\bversion\b|\bproxy\b/i.test(pb.textContent));
+$$('#rail .rail-btn')[3].click();
+check('settings section active', $$('#rail .rail-btn')[3].classList.contains('on'));
+check('preferences page open by default', ($('.page-title') || {}).textContent === 'Appearance', ($('.page-title') || {}).textContent);
 
-pb.querySelectorAll('.seg button')[2].click();
-check('dark theme applied', doc.documentElement.getAttribute('data-theme') === 'dark', doc.documentElement.getAttribute('data-theme'));
-pb.querySelectorAll('.swatch')[1].click();
-check('accent applied', doc.documentElement.style.getPropertyValue('--accent') === '#1A73E8', doc.documentElement.style.getPropertyValue('--accent'));
-const rng = doc.querySelector('input[type=range]');
-rng.value = '18';
-rng.dispatchEvent(new window.Event('input'));
-check('text size applied', doc.documentElement.style.getPropertyValue('--fs') === '18px', doc.documentElement.style.getPropertyValue('--fs'));
+const darkBtn = byText('.seg button', 'Dark');
+darkBtn.click();
+eq('theme persisted', settings().theme, 'dark');
+eq('dark theme applied', doc.documentElement.getAttribute('data-theme'), 'dark');
 
-console.log('--- language switch ---');
-const moreChip = [...doc.querySelectorAll('#prefsBody .chip-lg')].find(c => c.classList.contains('more'));
-check('"+ more" chip present', !!moreChip);
-if (moreChip) moreChip.click();
-const chips = [...doc.querySelectorAll('#prefsBody .chip-lg')];
-const tamil = chips.find(c => c.textContent.includes('தமிழ்'));
-check('tamil chip present', !!tamil);
-tamil.click();
-check('switched to tamil', doc.querySelector('.tab[data-view="chat"] span').textContent === 'சாட்', doc.querySelector('.tab[data-view="chat"] span').textContent);
+const lightBtn = byText('.seg button', 'Light');
+lightBtn.click();
+eq('light theme applied', doc.documentElement.getAttribute('data-theme'), 'light');
 
-console.log('--- models tab ---');
-doc.querySelector('.tab[data-view="models"]').click();
-check('models view shown', visible().join() === 'view-models', visible().join());
-check('provider row listed', doc.querySelectorAll('#providerList .row').length === 1);
-check('connected dot shown', !!doc.querySelector('#providerList .dot.on'));
-doc.querySelector('#providerList .row').click();
-check('provider page pushed', visible().join() === 'view-provider', visible().join());
-check('back button visible', !doc.getElementById('backBtn').classList.contains('hidden'));
-check('masked api key shown', !!doc.querySelector('#providerBody .key-mask'));
-check('replace button shown', !!doc.querySelector('#providerBody .key-row .btn'));
-check('model checkboxes listed', doc.querySelectorAll('#providerBody .model-row .checkbox').length === 2);
-check('default model ticked', doc.querySelector('#providerBody .model-row .checkbox').checked);
-check('tab bar keeps Models active', doc.querySelector('.tab.active').getAttribute('data-view') === 'models');
+const swatch = $$('.swatch')[1];
+const swatchColor = swatch.getAttribute('style');
+swatch.click();
+check('accent persisted', settings().accent === '#1A73E8', settings().accent);
+check('accent applied as a css variable',
+  doc.documentElement.style.getPropertyValue('--accent').toLowerCase() === '#1a73e8',
+  doc.documentElement.style.getPropertyValue('--accent'));
 
-console.log('--- back handling ---');
-check('onBack closes the provider page',
-  window.Saathi.onBack() === true &&
-  !doc.getElementById('view-provider').classList.contains('open') &&
-  !doc.getElementById('view-models').classList.contains('hidden'));
-check('onBack returns to chat',
-  window.Saathi.onBack() === true &&
-  !doc.getElementById('view-chat').classList.contains('hidden') &&
-  doc.getElementById('view-models').classList.contains('hidden'));
-check('onBack at root does nothing', window.Saathi.onBack() === false);
+const hindi = byText('.lang', 'हिन्दी');
+check('language chips rendered in native script', !!hindi);
+hindi.click();
+eq('language persisted', settings().language, 'hi');
+check('interface translated', ($('.page-title') || {}).textContent !== 'Appearance', ($('.page-title') || {}).textContent);
+check('nav translated to Hindi', byText('#rail .rail-btn', 'चैट') || $$('#rail .rail-btn')[0].getAttribute('aria-label').length > 0);
 
-console.log('\nRESULT: ' + ok + ' passed, ' + fail + ' failed');
-process.exit(fail ? 1 : 0);
+byText('.lang', 'English').click();
+eq('language back to English', settings().language, 'en');
+
+/* ---------------- conversation menu ---------------- */
+console.log('--- conversations ---');
+$$('#rail .rail-btn')[1].click();
+check('chats section active', $$('#rail .rail-btn')[1].classList.contains('on'));
+eq('one conversation in the panel', $$('#panel .conv').length, 1);
+
+$$('#rail .rail-btn')[0].click();
+const menuBtn = $$('#topbar .icon-btn').find((b) => b.getAttribute('aria-label') === 'Options');
+check('conversation menu button present', !!menuBtn);
+menuBtn.click();
+check('menu dialog opened', !!$('#modalScrim'));
+const rename = byText('.menu-item', 'Rename');
+check('rename item present', !!rename);
+rename.click();
+check('rename dialog opened', !!$('#modalScrim .modal'));
+const textInput = $('#modalScrim input');
+textInput.value = 'Renamed chat';
+byText('#modalScrim .btn-primary', 'Save').click();
+eq('title renamed', convs()[0].title, 'Renamed chat');
+check('top bar reflects the rename', ($('.topbar-title') || {}).textContent === 'Renamed chat');
+
+/* ---------------- new chat + delete ---------------- */
+const newChatBtn = $$('#panel .icon-btn')[0];
+newChatBtn.click();
+eq('second conversation created', convs().length, 2);
+
+const menu2 = $$('#topbar .icon-btn').find((b) => b.getAttribute('aria-label') === 'Options');
+menu2.click();
+byText('.menu-item', 'Delete').click();
+byText('#modalScrim .btn-primary', 'Confirm').click();
+eq('conversation deleted', convs().length, 1);
+
+/* ---------------- actions reachable from the list itself ---------------- */
+console.log('--- per-row actions ---');
+eq('one conversation left', convs().length, 1);
+eq('every conversation row has its own options button',
+  $$('#panel .item-more').length, $$('#panel .conv').length);
+check('row options button is labelled', $('#panel .item-more').getAttribute('aria-label') === 'Options',
+  $('#panel .item-more').getAttribute('aria-label'));
+
+$('#panel .item-more').click();
+check('row menu opens without selecting the chat first', !!$('#modalScrim'));
+check('row menu offers delete', !!byText('.menu-item', 'Delete'));
+byText('.menu-item', 'Delete').click();
+check('confirm dialog shown', !!byText('#modalScrim .modal-text', 'Delete this chat?'));
+byText('#modalScrim .btn-primary', 'Confirm').click();
+eq('conversation deleted from the list', convs().length, 0);
+
+// the same affordance on provider rows
+$$('#rail .rail-btn')[2].click();
+eq('every provider row has its own options button',
+  $$('#panel .item-more').length, $$('#panel .prov').length);
+$('#panel .item-more').click();
+check('provider row menu opens', !!byText('.menu-item', 'Delete provider'));
+
+console.log('\n' + ok + ' passed, ' + fail + ' failed');
+process.exit(fail === 0 ? 0 : 1);

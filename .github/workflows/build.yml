@@ -85,6 +85,6 @@ jobs:
           name: Latest build
           body: |
             Built from `${{ github.sha }}` by GitHub Actions.
-            Version 2.0 — the "calm minimal" redesign.
+            Version 2.1 — Material Design 3 (Material You) redesign, 14-language localization, live model auto-fetch, and improved error handling.
           files: dist/Saathi.apk
           make_latest: true
