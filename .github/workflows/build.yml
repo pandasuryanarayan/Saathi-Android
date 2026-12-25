@@ -3,6 +3,7 @@ name: Build APK
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:
@@ -79,6 +80,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish it to the "latest" release
+        if: "!startsWith(github.ref, 'refs/tags/v')"
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
@@ -86,5 +88,18 @@ jobs:
           body: |
             Built from `${{ github.sha }}` by GitHub Actions.
             Version 2.1 — Material Design 3 (Material You) redesign, 14-language localization, live model auto-fetch, and improved error handling.
+          files: dist/Saathi.apk
+          make_latest: true
+
+      - name: Publish versioned GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Saathi ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            Built from `${{ github.sha }}` by GitHub Actions.
+            Material Design 3 (Material You) redesign, 14-language localization, zero predefined models with live auto-fetch, and improved error handling.
           files: dist/Saathi.apk
           make_latest: true
